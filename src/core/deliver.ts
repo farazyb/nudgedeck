@@ -1,13 +1,15 @@
-/* The queued jobs that put things in the chat. Each records what Telegram confirmed before it ends. */
+/* Jobs that put things in the chat record each message Telegram confirmed, so a retry goes on from there. */
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { changed, clock, label, loadCard, saveDraft, type Context, type LoadedCard } from './context.ts';
+import { closeCard } from './cards.ts';
+import { changed, clock, label, loadCard, type Context, type LoadedCard } from './context.ts';
 import { fieldWords, resolve } from './draft.ts';
-import { chunks, parts, richBlocks, rowsFor, type Block, type Layout, type Part } from './layout.ts';
+import { paginate, parts, richBlocks, rowsFor, type Block, type Layout, type Part } from './layout.ts';
 import { actionsOf, type Answer, type FileRef, type Origin } from './model.ts';
 import { owner } from './owner.ts';
-import type { Handlers } from './queue.ts';
+import type { Failed, Handlers, Work } from './queue.ts';
 import { errorText } from './redact.ts';
+import { say, type CardRef } from './say.ts';
 import { textBlocks } from './render/text.ts';
 import { TelegramError, type Message, type RichBlock, type Upload } from './telegram.ts';
 
@@ -27,16 +29,10 @@ interface Sent {
   last: boolean;
 }
 
-/** Only the current owner's chat: after a move, the old chat's messages are out of reach. */
-const cardMessages = (ctx: Context, id: number, version: number): CardMessage[] =>
-  ctx.store.all<CardMessage>(
-    "SELECT message_id, data FROM messages WHERE card_id=? AND version=? AND role='card' AND chat_id=? ORDER BY message_id",
-    id,
-    version,
-    owner(ctx.store)?.chatId ?? 0,
-  );
+const cardMessages = (ctx: Context, id: number, version: number, role = 'card'): CardMessage[] =>
+  ctx.store.all<CardMessage>('SELECT message_id, data FROM messages WHERE card_id=? AND version=? AND role=? ORDER BY message_id', id, version, role);
 
-export function record(ctx: Context, chatId: number, messageId: number, role: string, data: object, card?: { id: number; version: number }, origin?: Origin): void {
+export function record(ctx: Context, chatId: number, messageId: number, role: string, data: object, card?: CardRef, origin?: Origin): void {
   ctx.store.run(
     'INSERT OR REPLACE INTO messages(chat_id,message_id,card_id,version,role,data,origin) VALUES(?,?,?,?,?,?,?)',
     chatId,
@@ -120,72 +116,72 @@ export function deliveryJobs(ctx: Context): Handlers {
     ctx.store.run('UPDATE cards SET layout=? WHERE id=? AND version=?', JSON.stringify(layout), id, layout.version);
   };
 
-  const firstMessage = (id: number): number | undefined => cardMessages(ctx, id, loadCard(ctx, id)?.version ?? 1)[0]?.message_id;
-
   const uploadsFor = (card: LoadedCard, files: string[]): Record<string, Upload> =>
     Object.fromEntries(files.map((file) => [file, { path: join(folder(card.id, card.version), file), name: file, mime: 'image/png' }]));
 
-  async function sendRich(card: LoadedCard, chat: number, layout: Layout): Promise<void> {
+  async function sendRich(card: LoadedCard, chat: number, layout: Layout, work: Work): Promise<void> {
     const groups = messagesOf(layout.blocks);
     const sent = new Set(cardMessages(ctx, card.id, card.version).map((m) => (JSON.parse(m.data) as Sent).part));
     for (const [part, blocks] of groups.entries()) {
       if (sent.has(part)) continue;
+      if (!work.current()) return;
       const current = loadCard(ctx, card.id)!;
       const last = part === groups.length - 1;
+      const shown = richBlocks({ ...layout, blocks }, current.data, current.picks, card.id, current.status === 'open', {
+        header: part ? label(current.data) : undefined,
+        footer: last ? footer(ctx, current) : undefined,
+      });
       const message = await ctx.telegram.call<Message>(
         'sendRichMessage',
-        {
-          chat_id: chat,
-          rich_message: {
-            blocks: richBlocks({ ...layout, blocks }, current.data, current.picks, card.id, current.status === 'open', last ? footer(ctx, current) : undefined),
-            skip_entity_detection: true,
-          },
-        },
+        { chat_id: chat, rich_message: { blocks: shown, skip_entity_detection: true } },
         uploadsFor(card, pictureFiles(blocks)),
       );
       const data: Sent = { part, mode: 'rich', blocks: keepFileIds(blocks, photos(message.rich_message?.blocks ?? [])), last };
-      record(ctx, chat, message.message_id, 'card', data, card);
+      if (work.current()) record(ctx, chat, message.message_id, 'card', data, card);
     }
   }
 
-  async function sendParts(card: LoadedCard, chat: number, layout: Layout): Promise<void> {
-    const list: Part[] = parts(layout);
+  async function sendParts(card: LoadedCard, chat: number, layout: Layout, work: Work): Promise<void> {
+    const source = label(card.data);
+    const list: Part[] = parts(layout, source);
     const sent = new Set(cardMessages(ctx, card.id, card.version).map((m) => (JSON.parse(m.data) as Sent).part));
     for (const [index, part] of list.entries()) {
       if (sent.has(index)) continue;
+      if (!work.current()) return;
       const current = loadCard(ctx, card.id)!;
       const keyboard = current.status === 'open' ? part.holds.flatMap((b) => rowsFor(b, current.data, current.picks, card.id, card.version, true)) : [];
       const markup = keyboard.length ? { reply_markup: { inline_keyboard: keyboard } } : {};
       const message = part.picture
         ? await ctx.telegram.call<Message>(
             'sendPhoto',
-            { chat_id: chat, ...(part.picture.fileId ? { photo: part.picture.fileId } : {}), ...markup },
+            { chat_id: chat, caption: source, ...(part.picture.fileId ? { photo: part.picture.fileId } : {}), ...markup },
             part.picture.fileId ? {} : { photo: uploadsFor(card, [part.picture.file!])[part.picture.file!] },
           )
         : await ctx.telegram.call<Message>('sendMessage', { chat_id: chat, text: part.text, link_preview_options: { is_disabled: true }, ...markup });
       const data: Sent = { part: index, mode: layout.mode, blocks: part.holds, last: index === list.length - 1 };
-      record(ctx, chat, message.message_id, 'card', data, card);
+      if (work.current()) record(ctx, chat, message.message_id, 'card', data, card);
     }
   }
 
-  /** Rich first; ordinary pictures if Telegram refuses it; text if it refuses those too. A card never goes missing. */
-  async function sendCard({ id, version }: { id: number; version: number }): Promise<void> {
+  /** Rich first; ordinary pictures if Telegram refuses it; text if it refuses those too. */
+  async function sendCard({ id, version }: CardRef, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
     if (!card || !chat || card.version !== version || card.status === 'closed') return;
     let layout = await draw(card);
     for (;;) {
+      if (!work.current()) return;
       try {
-        if (layout.mode === 'rich') await sendRich(card, chat, layout);
-        else await sendParts(card, chat, layout);
+        if (layout.mode === 'rich') await sendRich(card, chat, layout, work);
+        else await sendParts(card, chat, layout, work);
         break;
       } catch (error) {
-        if (!(error instanceof TelegramError) || error.code !== 400) throw error;
-        // Once part of a card is in the chat, its shape is fixed; a refusal then fails the job.
-        if (layout.mode === 'text') throw error;
+        if (!(error instanceof TelegramError) || error.code !== 400 || layout.mode === 'text') throw error;
         ctx.log(`Telegram refused card ${id} as ${layout.mode}: ${errorText(error)}`);
         const next: Layout = layout.mode === 'rich' ? { ...layout, mode: 'pictures' } : { version, mode: 'text', blocks: textBlocks(card.data) };
+        // Parts already sent in the refused form are taken back, so the card is not there twice.
         for (const m of cardMessages(ctx, id, version)) {
+          if (!work.current()) return;
           await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
           ctx.store.run('DELETE FROM messages WHERE chat_id=? AND message_id=?', chat, m.message_id);
         }
@@ -193,24 +189,30 @@ export function deliveryJobs(ctx: Context): Handlers {
         keep(id, layout);
       }
     }
+    if (!work.current()) return;
     rmSync(folder(id, version), { recursive: true, force: true });
     // Picks or an answer made while later parts were going out reach the earlier ones too.
     const now = loadCard(ctx, id)!;
-    if (now.status !== 'open' || now.picks.rev > 0) await refresh({ id });
+    if (now.status !== 'open' || now.picks.rev > 0) await refresh({ id }, work);
   }
 
   const unchanged = (error: unknown): boolean =>
     error instanceof TelegramError && /not modified|message to edit not found|message can't be edited/.test(error.message);
 
-  async function edit(chat: number, message: CardMessage, card: LoadedCard, open: boolean, note: string | undefined): Promise<void> {
+  async function edit(chat: number, message: CardMessage, card: LoadedCard, open: boolean, note: string | undefined, work: Work): Promise<void> {
     const data = JSON.parse(message.data) as Sent;
+    if (!work.current()) return;
     try {
       if (data.mode === 'rich') {
         const layout: Layout = { version: card.version, mode: 'rich', blocks: data.blocks };
+        const shown = richBlocks(layout, card.data, card.picks, card.id, open, {
+          header: data.part ? label(card.data) : undefined,
+          footer: data.last ? note : undefined,
+        });
         await ctx.telegram.call('editMessageText', {
           chat_id: chat,
           message_id: message.message_id,
-          rich_message: { blocks: richBlocks(layout, card.data, card.picks, card.id, open, data.last ? note : undefined), skip_entity_detection: true },
+          rich_message: { blocks: shown, skip_entity_detection: true },
         });
       } else {
         const keyboard = open ? data.blocks.flatMap((b) => rowsFor(b, card.data, card.picks, card.id, card.version, true)) : [];
@@ -223,41 +225,47 @@ export function deliveryJobs(ctx: Context): Handlers {
     }
   }
 
-  async function refresh({ id }: { id: number }): Promise<void> {
+  async function refresh({ id }: { id: number }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
     if (!card || !chat) return;
-    for (const message of cardMessages(ctx, id, card.version)) await edit(chat, message, card, card.status === 'open', footer(ctx, card));
+    for (const message of cardMessages(ctx, id, card.version)) await edit(chat, message, card, card.status === 'open', footer(ctx, card), work);
   }
 
   /** The old version of a revised card: no buttons, and a pointer to the new one. */
-  async function retire({ id, version }: { id: number; version: number }): Promise<void> {
+  async function retire({ id, version }: CardRef, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
     if (!card || !chat) return;
     const note = 'Replaced by a newer version below.';
+    const noted = new Set(cardMessages(ctx, id, version, 'retired').map((m) => (JSON.parse(m.data) as { of: number }).of));
     for (const message of cardMessages(ctx, id, version)) {
-      await edit(chat, message, { ...card, version }, false, note);
-      if ((JSON.parse(message.data) as Sent).mode !== 'rich') await reply(chat, note, message.message_id, { id, version });
+      await edit(chat, message, { ...card, version }, false, note, work);
+      if ((JSON.parse(message.data) as Sent).mode === 'rich' || noted.has(message.message_id) || !work.current()) continue;
+      const sent = await reply(chat, `${label(card.data)}\n${note}`, message.message_id);
+      if (work.current()) record(ctx, chat, sent, 'retired', { of: message.message_id }, { id, version });
     }
   }
 
-  async function reply(chat: number, text: string, to: number, card?: { id: number; version: number }): Promise<void> {
+  async function reply(chat: number, text: string, to: number): Promise<number> {
     const message = await ctx.telegram.call<Message>('sendMessage', {
       chat_id: chat,
       text,
       reply_parameters: { message_id: to, allow_sending_without_reply: true },
     });
-    record(ctx, chat, message.message_id, 'notice', {}, card);
+    return message.message_id;
   }
 
   /** A card closed elsewhere and shown as ordinary messages gets its note as a reply, since there is no footer to edit. */
-  async function note({ id, text }: { id: number; text: string }): Promise<void> {
+  async function note({ id, text }: { id: number; text: string }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
     if (!card || !chat) return;
     const first = cardMessages(ctx, id, card.version)[0];
-    if (first && (JSON.parse(first.data) as Sent).mode !== 'rich') await reply(chat, text, first.message_id, card);
+    if (!first || (JSON.parse(first.data) as Sent).mode === 'rich') return;
+    const [page] = paginate(`${label(card.data)}\n${text}`, label(card.data));
+    const sent = await reply(chat, page, first.message_id);
+    work.done(() => record(ctx, chat, sent, 'notice', {}, card));
   }
 
   function reviewText(card: LoadedCard): { text: string; keyboard: object[][] } | undefined {
@@ -286,49 +294,78 @@ export function deliveryJobs(ctx: Context): Handlers {
       });
     }
     row.push({ text: card.data.questions?.length ? 'Change' : 'Back', callback_data: `b:${card.id}:${card.version}` });
-    return { text: chunks(text)[0], keyboard: [row] };
+    return { text, keyboard: [row] };
   }
 
-  async function review({ id }: { id: number }): Promise<void> {
+  const reviewRows = (id: number): { message_id: number; version: number }[] =>
+    ctx.store.all<{ message_id: number; version: number }>("SELECT message_id, version FROM messages WHERE card_id=? AND role='review' ORDER BY message_id", id);
+
+  async function remove(chat: number, messageId: number, work: Work): Promise<void> {
+    if (!work.current()) return;
+    try {
+      await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: messageId });
+    } catch (error) {
+      if (!(error instanceof TelegramError) || error.code !== 400) throw error;
+    }
+    ctx.store.run('DELETE FROM messages WHERE chat_id=? AND message_id=?', chat, messageId);
+  }
+
+  /**
+   * Makes the card's review messages read `pages`: edited in place while their number holds, sent
+   * afresh when it does not. The buttons sit under the last page, after everything they would send.
+   */
+  async function show(chat: number, card: LoadedCard, pages: string[], keyboard: object[][] | undefined, work: Work): Promise<void> {
+    const markup = (i: number) => (keyboard && i === pages.length - 1 ? { reply_markup: { inline_keyboard: keyboard } } : {});
+    let rows = reviewRows(card.id);
+    if (rows.length === pages.length && rows.every((r) => r.version === card.version)) {
+      let gone = false;
+      for (const [i, row] of rows.entries()) {
+        if (!work.current()) return;
+        try {
+          await ctx.telegram.call('editMessageText', { chat_id: chat, message_id: row.message_id, text: pages[i], ...markup(i) });
+        } catch (error) {
+          if (!unchanged(error)) throw error;
+          gone ||= !/not modified/.test((error as Error).message);
+        }
+      }
+      if (!gone) return;
+      rows = reviewRows(card.id);
+    }
+    for (const row of rows) await remove(chat, row.message_id, work);
+    let to = cardMessages(ctx, card.id, card.version).at(-1)?.message_id;
+    for (const [i, text] of pages.entries()) {
+      if (!work.current()) return;
+      const message = await ctx.telegram.call<Message>('sendMessage', {
+        chat_id: chat,
+        text,
+        ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
+        ...markup(i),
+      });
+      if (work.current()) record(ctx, chat, message.message_id, 'review', {}, card);
+      to = undefined;
+    }
+  }
+
+  /** Brings the chat's review in line with the card: shown while one is open, gone when it is not. */
+  async function review({ id }: { id: number }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
-    if (!card || !chat || card.status !== 'open') return;
-    const content = reviewText(card);
-    if (!content) return;
-    const markup = { reply_markup: { inline_keyboard: content.keyboard } };
-    const existing = card.picks.review!.messageId;
-    if (existing) {
-      try {
-        await ctx.telegram.call('editMessageText', { chat_id: chat, message_id: existing, text: content.text, ...markup });
-        return;
-      } catch (error) {
-        if (error instanceof TelegramError && /not modified/.test(error.message)) return;
-        if (!unchanged(error)) throw error;
-      }
+    if (!card || !chat) return;
+    const content = card.status === 'open' ? reviewText(card) : undefined;
+    if (content) {
+      await show(chat, card, paginate(content.text, label(card.data)), content.keyboard, work);
+      return;
     }
-    const to = cardMessages(ctx, id, card.version).at(-1)?.message_id;
-    const message = await ctx.telegram.call<Message>('sendMessage', {
-      chat_id: chat,
-      text: content.text,
-      ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
-      ...markup,
-    });
-    ctx.store.tx(() => {
-      record(ctx, chat, message.message_id, 'review', {}, card);
-      const now = loadCard(ctx, id)!;
-      if (now.picks.review) saveDraft(ctx, id, { ...now.picks, review: { ...now.picks.review, messageId: message.message_id } });
-      else {
-        ctx.store.run("INSERT INTO jobs(lane,kind,payload,status) VALUES('chat','delete',?,'pending')", JSON.stringify({ messageId: message.message_id }));
-        ctx.signal.emit('job');
-      }
-    });
+    // Once answered, these messages are about to become the record of what was sent.
+    if (card.status === 'answered') return;
+    for (const row of reviewRows(id)) await remove(chat, row.message_id, work);
   }
 
   /** The review turns into the record of what was sent. */
-  async function sent({ id, messageId }: { id: number; action: number; messageId?: number }): Promise<void> {
+  async function sent({ id }: { id: number }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
-    if (!card?.answer || !chat || !messageId) return;
+    if (!card?.answer || !chat || !reviewRows(id).length) return;
     const answer = JSON.parse(card.answer) as Answer;
     const lines = (card.data.questions ?? []).flatMap((q, i) => {
       const field = answer.fields[q.name];
@@ -337,43 +374,42 @@ export function deliveryJobs(ctx: Context): Handlers {
     });
     const action = actionsOf(card.data).find((a) => a.id === answer.action);
     const head = `Sent at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
-    try {
-      await ctx.telegram.call('editMessageText', { chat_id: chat, message_id: messageId, text: chunks([head, ...lines].join('\n'))[0] });
-    } catch (error) {
-      if (!unchanged(error)) throw error;
-    }
+    const source = label(card.data);
+    await show(chat, card, paginate([head, `${source}: ${card.data.title}`, ...lines].join('\n'), source), undefined, work);
+    work.done(() => ctx.store.run("UPDATE messages SET role='receipt' WHERE card_id=? AND role='review'", id));
   }
 
-  async function remove({ messageId }: { messageId: number }): Promise<void> {
-    const chat = owner(ctx.store)?.chatId;
-    if (!chat) return;
-    try {
-      await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: messageId });
-    } catch (error) {
-      if (!(error instanceof TelegramError) || error.code !== 400) throw error;
-    }
-  }
-
-  async function prompt({ id, version, question }: { id: number; version: number; question: number }): Promise<void> {
+  async function prompt({ id, version, question }: { id: number; version: number; question: number }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
     const q = card?.data.questions?.[question];
     if (!card || !q || !chat || card.version !== version || card.status !== 'open') return;
-    const to = cardMessages(ctx, id, version).at(-1)?.message_id;
-    const message = await ctx.telegram.call<Message>('sendMessage', {
-      chat_id: chat,
-      text: `Write your answer to question ${question + 1}: ${q.label}\nReply to this message. A file or a voice message works too.`,
-      reply_markup: { force_reply: true, input_field_placeholder: 'Your answer' },
-      ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
-    });
-    record(ctx, chat, message.message_id, 'prompt', { question: q.name }, card);
+    const source = label(card.data);
+    const pages = paginate(`${source}\nWrite your answer to question ${question + 1}: ${q.label}\nReply to this message. A file or a voice message works too.`, source);
+    const sent = cardMessages(ctx, id, version, 'prompt').filter((m) => (JSON.parse(m.data) as { job: number }).job === work.id).length;
+    let to = sent ? undefined : cardMessages(ctx, id, version).at(-1)?.message_id;
+    for (const [i, text] of pages.entries()) {
+      if (i < sent) continue;
+      if (!work.current()) return;
+      const message = await ctx.telegram.call<Message>('sendMessage', {
+        chat_id: chat,
+        text,
+        ...(i === pages.length - 1 ? { reply_markup: { force_reply: true, input_field_placeholder: 'Your answer' } } : {}),
+        ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
+      });
+      // A reply to any page answers the question.
+      if (work.current()) record(ctx, chat, message.message_id, 'prompt', { question: q.name, job: work.id }, card);
+      to = undefined;
+    }
   }
 
+  const under = (card: CardRef | undefined): number | undefined => card && cardMessages(ctx, card.id, card.version)[0]?.message_id;
+
   /** One message; longer text is queued as several of these, so a retry never repeats an earlier one. */
-  async function text(payload: { text: string; bold?: number; replyTo?: number; origin?: Origin; card?: number }): Promise<void> {
+  async function text(payload: { text: string; bold?: number; replyTo?: number; origin?: Origin; card?: CardRef; first?: boolean }, work: Work): Promise<void> {
     const chat = owner(ctx.store)?.chatId;
     if (!chat) return;
-    const to = payload.replyTo ?? (payload.card ? firstMessage(payload.card) : undefined);
+    const to = payload.replyTo ?? (payload.first ? under(payload.card) : undefined);
     const message = await ctx.telegram.call<Message>('sendMessage', {
       chat_id: chat,
       text: payload.text,
@@ -381,13 +417,13 @@ export function deliveryJobs(ctx: Context): Handlers {
       ...(payload.bold ? { entities: [{ type: 'bold', offset: 0, length: payload.bold }] } : {}),
       ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
     });
-    record(ctx, chat, message.message_id, payload.origin ? 'tool' : 'notice', {}, undefined, payload.origin);
+    work.done(() => record(ctx, chat, message.message_id, payload.origin ? 'tool' : 'notice', {}, payload.card, payload.origin));
   }
 
-  async function files(payload: { files: FileRef[]; caption: string; origin: Origin; replyTo?: number; card?: number }): Promise<void> {
+  async function files(payload: { files: FileRef[]; caption: string; origin: Origin; card?: CardRef }, work: Work): Promise<void> {
     const chat = owner(ctx.store)?.chatId;
     if (!chat) return;
-    const to = payload.replyTo ?? (payload.card ? firstMessage(payload.card) : undefined);
+    const to = under(payload.card);
     const reply = to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {};
     let messages: Message[];
     if (payload.files.length === 1) {
@@ -405,20 +441,47 @@ export function deliveryJobs(ctx: Context): Handlers {
         'sendMediaGroup',
         {
           chat_id: chat,
-          // The caption goes on the last file, where Telegram shows it under the whole group.
-          media: payload.files.map((_, i) => ({ type: 'document', media: `attach://f${i}`, disable_content_type_detection: true, ...(i === payload.files.length - 1 ? { caption: payload.caption } : {}) })),
+          // Every file names its source; the last also carries the words, shown under the whole group.
+          media: payload.files.map((_, i) => ({
+            type: 'document',
+            media: `attach://f${i}`,
+            disable_content_type_detection: true,
+            caption: i === payload.files.length - 1 ? payload.caption : label(payload),
+          })),
           ...reply,
         },
         Object.fromEntries(payload.files.map((file, i) => [`f${i}`, { path: file.path, name: file.name }])),
       );
     }
-    ctx.store.tx(() => {
-      for (const message of messages) record(ctx, chat, message.message_id, 'tool', {}, undefined, payload.origin);
+    work.done(() => {
+      for (const message of messages) record(ctx, chat, message.message_id, 'tool', {}, payload.card, payload.origin);
     });
+    if (!work.current()) return;
     for (const file of payload.files) rmSync(join(file.path, '..'), { recursive: true, force: true });
   }
 
-  return { card: sendCard, refresh, retire, note, review, sent, delete: remove, prompt, text, files } as unknown as Handlers;
+  return { card: sendCard, refresh, retire, note, review, sent, prompt, text, files } as unknown as Handlers;
+}
+
+/** What a job that will never succeed leaves behind: its asker and the owner both learn of it. */
+export function deliveryFailed(ctx: Context): Failed {
+  return (kind, payload: { id?: number; version?: number; origin?: Origin; name?: string }, reason) => {
+    if (kind === 'card') {
+      const card = loadCard(ctx, payload.id!);
+      if (!card || card.version !== payload.version || card.status !== 'open') return;
+      closeCard(ctx, card.id, `Telegram refused this question, so it did not reach the phone: ${reason}`);
+      say(ctx, `Question ${card.id} from ${label(card.data)} could not be shown here and was closed. ${reason}`);
+    } else if (kind === 'text' || kind === 'files') {
+      // A notice without a source is our own; reporting its failure could fail the same way for ever.
+      if (payload.origin) say(ctx, `Something from ${label({ origin: payload.origin })} could not be sent here. ${reason}`);
+    } else if (kind === 'download') {
+      say(ctx, `What you sent could not be passed on. ${reason}`);
+    } else if (kind === 'command') {
+      say(ctx, `/${payload.name} did not work. ${reason}`);
+    } else if (kind !== 'commands') {
+      say(ctx, `Something here could not be updated. ${reason}`);
+    }
+  };
 }
 
 /** Marks the answer as received by its asker, once. */

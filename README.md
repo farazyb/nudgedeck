@@ -32,15 +32,19 @@ Use a bot made for NudgeDeck only. Telegram lets one program listen to a bot.
 Setup prints these, and `nudgedeck connect` prints them again.
 
 ```sh
-claude mcp add --scope user nudgedeck -- nudgedeck mcp
-codex mcp add nudgedeck -- nudgedeck mcp
+claude mcp add --scope user nudgedeck -- nudgedeck mcp claude-code
+codex mcp add nudgedeck -- nudgedeck mcp codex
 ```
 
 For Cursor and other tools, add this to their MCP settings:
 
 ```json
-{ "mcpServers": { "nudgedeck": { "command": "nudgedeck", "args": ["mcp"] } } }
+{ "mcpServers": { "nudgedeck": { "command": "nudgedeck", "args": ["mcp", "cursor"] } } }
 ```
+
+The name after `mcp` is what the chat shows under each message. A tool reads only the questions asked under its own name, so give each tool its own.
+
+A tool that connects by address instead of starting a command uses `nudgedeck connect <name>`, which writes that name's key to a private file and says where to send it. Prefer the command: while the service is stopped, another program on the computer could take the port and be sent the key.
 
 | Tool        | What it does |
 | ----------- | ------------ |
@@ -49,7 +53,9 @@ For Cursor and other tools, add this to their MCP settings:
 | `tell`      | Sends a message that needs no answer. |
 | `send_file` | Sends files from the computer to your phone, unchanged and under their own names. |
 
-A question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question instead of sending it twice.
+A question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has the message or it is still queued, and why if it was refused.
+
+A question with a default is optional unless it says otherwise, and a required question takes no default.
 
 ## On the phone
 
@@ -69,18 +75,18 @@ Files go both ways as documents, unchanged. A Telegram bot can send files up to 
 | `nudgedeck setup` | set up the bot, the look and your tools |
 | `nudgedeck start` | run the service |
 | `nudgedeck status` | what is set up and running |
-| `nudgedeck connect` | how to connect your tools |
+| `nudgedeck connect [name]` | how to connect your tools; with a name, by address |
 | `nudgedeck theme light` or `dark` | how questions are drawn |
 | `nudgedeck autostart on` or `off` | start at login |
 | `nudgedeck replace-token` | use a new bot token |
 | `nudgedeck move-owner` | move the bot to another Telegram account |
 | `nudgedeck disconnect` | forget the bot and its owner |
-| `nudgedeck update` | install the newest published version |
+| `nudgedeck update` | install the newest published version; refused until there is one |
 
 ## Privacy and safety
 
 - The token, keys and state are kept in one folder only your user account can read: `~/.config/nudgedeck` on Linux, `~/Library/Application Support/nudgedeck` on macOS. `NUDGEDECK_HOME` moves it.
-- The local address listens on your computer only and needs a key. Web pages in a browser are refused.
+- The local address listens on your computer only and needs the key of a tool. Web pages in a browser are refused. NudgeDeck's own commands use a socket in its private folder instead.
 - What a tool puts in a question is drawn with scripts off and no access to the network or your files.
 - The port, `47821` unless you change it, is in `config.json` in that folder.
 

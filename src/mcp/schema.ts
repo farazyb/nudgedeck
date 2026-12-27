@@ -15,13 +15,16 @@ const choices = {
   options: z.array(option).max(30).optional().describe('Choices to pick from. Leave out to ask for written words.'),
   multiple: z.boolean().optional().describe('Let the person pick any number of the options'),
   allow_write_in: z.boolean().optional().describe('Let the person write their own answer beside the options (default true)'),
-  default: z.union([z.string(), z.array(z.string())]).optional().describe('Used when the person leaves the question alone: option labels, or text'),
+  default: z
+    .union([z.string(), z.array(z.string())])
+    .optional()
+    .describe('Used when the person leaves the question alone, which makes it optional: option labels, or text. One, unless multiple.'),
 };
 
 const question = z.object({
   name: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).optional().describe('The key of this answer in the result'),
   question: z.string().min(1),
-  required: z.boolean().optional().describe('Default true'),
+  required: z.boolean().optional().describe('Default true, or false when there is a default'),
   ...choices,
 });
 

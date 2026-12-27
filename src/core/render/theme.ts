@@ -78,8 +78,11 @@ export function stylesheet(theme: 'light' | 'dark'): string {
   return fontFaces() + tokens + CSS;
 }
 
-/* Rules with higher specificity than a card's own <style>, which follows, keep text readable at phone width. */
-const CSS = `
+/*
+ * The page and every part of the body get these. A card's own <style> follows in the body's parts,
+ * so the few rules that must win there are written more specifically.
+ */
+export const CSS = `
 *{box-sizing:border-box;animation:none!important;transition:none!important}
 html,body{margin:0}
 body{width:${WIDTH}px;background:var(--page);color:var(--fg-2);font:400 16px/1.5 var(--font-sans);padding:14px 10px 12px;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
@@ -88,14 +91,15 @@ body{width:${WIDTH}px;background:var(--page);color:var(--fg-2);font:400 16px/1.5
 #doc{background:var(--raised);border-radius:0 14px 14px 14px;padding:14px 18px 18px}
 [dir=rtl] .nd-tab{border-radius:12px 12px 0 0}
 [dir=rtl] #doc{border-radius:14px 0 14px 14px}
-#doc>:last-child{margin-bottom:0}
+:host>:last-child,#doc>:last-child{margin-bottom:0}
+.nd-body{display:flow-root;contain:paint;padding-inline:3px;margin-inline:-3px}
 p,ul,ol,figure,table,dl,pre,blockquote{margin:0 0 14px}
 figure{margin-inline:0}
 a{color:inherit;text-decoration-color:var(--idle)}
 b,strong{color:var(--fg-1);font-weight:650}
 h1,h2,h3,h4,h5{font-family:'ND Display','ND Persian',system-ui,sans-serif;color:var(--fg-1);text-wrap:balance}
 #doc>h1.nd-title{font-size:28px;line-height:1.13;font-weight:750;letter-spacing:-.022em;margin:0 0 16px}
-[dir=rtl] h1.nd-title{letter-spacing:0}
+[dir=rtl] h1.nd-title,h1.nd-title[dir=rtl]{letter-spacing:0}
 h1{font-size:22px;line-height:1.2}
 h2,h3,h4,h5{font-size:20px;line-height:1.2;font-weight:720;letter-spacing:-.012em;margin:24px 0 10px}
 h4,h5{font-size:17px}
@@ -107,7 +111,7 @@ hr{border:0;border-top:1px solid var(--line-1);margin:18px 0}
 img,video{display:block;max-width:100%;height:auto;border-radius:8px}
 svg{max-width:100%;height:auto;overflow:visible;fill:currentColor;font-family:var(--font-sans)}
 svg :is(path,polyline,line):not([fill]){fill:none}
-#doc figure>svg{display:block;width:100%}
+:host figure>svg{display:block;width:100%}
 table{width:100%;border-collapse:collapse;font-size:14.5px;line-height:1.4}
 th{text-align:start;font-weight:600;font-size:13px;color:var(--fg-3);padding:0 8px 6px 0}
 td{padding:8px 8px 8px 0;border-top:1px solid var(--line-1);vertical-align:top}
@@ -145,10 +149,40 @@ ins{color:var(--fg-1);background:var(--ok-dim);text-decoration:none}
 .nd-stack .nd-cell{display:grid;grid-template-columns:minmax(0,40%) 1fr;gap:8px;padding:3px 0}
 .nd-stack .nd-head{color:var(--fg-3);font-size:13px}
 .nd-level{letter-spacing:2px;color:var(--accent);white-space:nowrap}
-.inf-gantt,.inf-gantt-axis,.inf-gantt-note,[class*=inf-gantt-key]{display:none!important}
-ol.inf-gantt-rows,.inf-plan-parts ol{list-style:none;padding:0}
-.inf-gantt-rows>li,.inf-plan-parts li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;border-top:1px solid var(--line-1);padding:8px 0;margin:0}
+.nd-stack .nd-cell.nd-bare{grid-template-columns:1fr}
+.nd-caption{margin:0 0 8px;font-size:14px;color:var(--fg-3)}
+.nd-labels{margin-top:8px;font-size:14px}
+ol.inf-gantt-rows,.inf-plan-parts ol{list-style:none;margin:0 0 8px;padding:0}
+.inf-plan-parts li{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;margin:0}
+.inf-plan-parts li+li{margin-top:8px}
+ol.inf-gantt-rows{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,0.8fr);column-gap:8px;padding-top:22px}
+ol.inf-gantt-rows>li{--inf-gantt-y:calc(4px + .75em);grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:start;margin:0;padding:4px 0;line-height:1.5}
+ol.inf-gantt-rows>li+li{margin:0;border-top:1px solid var(--line-1)}
 .inf-plan-part-n{font-family:var(--font-mono);font-size:12px;color:var(--fg-3);min-width:2ch;text-align:end}
+ol.inf-gantt-rows .inf-plan-part-n{line-height:24px}
+[data-inf-plan-step]>.inf-plan-part-n{color:var(--captain);text-transform:uppercase}
+ol.inf-gantt-rows>li>div>strong{display:block}
+.inf-plan-parts-k{font-size:12px;color:var(--fg-3);letter-spacing:.05em;text-transform:uppercase;margin-bottom:4px}
+.inf-gantt{position:relative;align-self:stretch;margin-block:-4px;margin-inline-end:4px;border-inline-start:1px solid var(--accent)}
+.inf-gantt>i{position:absolute;display:block}
+.inf-gantt-axis{position:absolute;inset-inline-start:0;bottom:100%;margin-bottom:2px;font-size:12px;line-height:1.3;color:var(--accent);white-space:nowrap}
+.inf-gantt-bar{top:calc(var(--inf-gantt-y) - 5px);height:10px;border:1px solid var(--idle);border-radius:4px;background:var(--bg-3)}
+.inf-gantt-step{border-color:var(--captain);background:var(--ok-dim)}
+.inf-gantt-if{border-style:dashed}
+.inf-gantt-tick{top:calc(var(--inf-gantt-y) - 8px);height:16px;width:2px;margin-inline-start:-1px;background:var(--fg-2)}
+.inf-gantt-mark{top:calc(var(--inf-gantt-y) - 5px);width:10px;height:10px;margin-inline-start:-5px;background:var(--fg-2);transform:rotate(45deg)}
+.inf-gantt-v{width:0;top:0;bottom:0;border-inline-start:1px dashed var(--fg-3)}
+.inf-gantt-from{top:calc(var(--inf-gantt-y) + 5px)}
+.inf-gantt-to{bottom:auto;height:var(--inf-gantt-y)}
+.inf-gantt-h{top:var(--inf-gantt-y);height:0;border-top:1px dashed var(--fg-3)}
+.inf-gantt-note{margin:8px 0;font-size:12px;color:var(--fg-3)}
+.inf-gantt-key{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0;font-size:12px;color:var(--fg-3)}
+.inf-gantt-key>span{display:inline-flex;align-items:center;gap:4px}
+.inf-gantt-key i{display:inline-block}
+.inf-gantt-key-wait{width:14px;height:0;border-top:1px dashed var(--fg-3)}
+.inf-gantt-key-tick{width:2px;height:12px;background:var(--fg-2)}
+.inf-gantt-key-if{width:18px;height:10px;border:1px dashed var(--idle);border-radius:4px;background:var(--bg-3)}
+.inf-gantt-key-outside{width:8px;height:8px;margin-inline:1px;background:var(--fg-2);transform:rotate(45deg)}
 details{margin:0 0 14px}
 summary{display:none}
 .nd-side{position:relative;width:100%;margin:8px 0 14px}

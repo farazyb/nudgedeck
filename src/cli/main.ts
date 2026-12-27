@@ -11,16 +11,16 @@ import { Store } from '../core/store.ts';
 import { runStdio } from '../mcp/stdio.ts';
 import { installAutostart, removeAutostart } from './autostart.ts';
 import { Prompt } from './prompt.ts';
-import { serviceStatus, startService, VERSION } from './service.ts';
-import { askToken, BOTFATHER, chooseBrowser, connectBot, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
+import { PUBLISHED, serviceStatus, startService, VERSION } from './service.ts';
+import { askToken, BOTFATHER, chooseBrowser, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
 
 const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, through your own Telegram bot.
 
   nudgedeck setup          set up your bot, the look and your tools
   nudgedeck start          run the service
-  nudgedeck mcp            the MCP server your tools start (stdio)
+  nudgedeck mcp <name>     the MCP server your tool starts (stdio), under that name
   nudgedeck status         what is set up and running
-  nudgedeck connect        how to connect your tools
+  nudgedeck connect [name] how to connect your tools; with a name, by address
   nudgedeck theme <light|dark>
   nudgedeck autostart <on|off>
   nudgedeck replace-token  use a new bot token
@@ -73,7 +73,10 @@ async function main(args: string[]): Promise<void> {
   if (command === '--version') return void process.stdout.write(`${VERSION}\n`);
   const home = new Home(defaultHome());
 
-  if (command === 'mcp') return runStdio(VERSION, home.config().port, home.keys().install);
+  if (command === 'mcp') {
+    if (!argument) throw new Error('Say which tool this is, for example "nudgedeck mcp claude-code".');
+    return runStdio(VERSION, home.socket, argument, home.toolKey(argument));
+  }
   if (command === 'start') {
     const service = await startService(home);
     process.stderr.write(`NudgeDeck ${VERSION} is running on 127.0.0.1:${service.port}.${service.core.ready ? '' : ' Run "nudgedeck setup" to connect your bot.'}\n`);
@@ -82,7 +85,7 @@ async function main(args: string[]): Promise<void> {
     process.once('SIGTERM', stop);
     return;
   }
-  if (command === 'connect') return void process.stdout.write(`${connectHelp(home)}\n`);
+  if (command === 'connect') return void process.stdout.write(`${argument ? connectByAddress(home, argument) : connectHelp(home)}\n`);
   if (command === 'theme') {
     if (argument !== 'light' && argument !== 'dark') throw new Error('Say "nudgedeck theme light" or "nudgedeck theme dark".');
     home.saveConfig({ theme: argument });
@@ -95,6 +98,7 @@ async function main(args: string[]): Promise<void> {
     return void process.stdout.write(`NudgeDeck ${argument === 'on' ? 'starts' : 'no longer starts'} at login.\n`);
   }
   if (command === 'update') {
+    if (!PUBLISHED) throw new Error('This build is not published to npm yet. Update it from the repository you installed it from.');
     execFileSync('npm', ['install', '-g', 'nudgedeck@latest'], { stdio: 'inherit' });
     return void process.stdout.write('Updated. Restart NudgeDeck, or log in again, to run the new version.\n');
   }

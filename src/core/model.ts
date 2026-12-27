@@ -21,7 +21,7 @@ export interface Question {
   /** Whether the owner may write their own answer beside the options. A text question always may. */
   writeIn?: boolean;
   required?: boolean;
-  /** Used when the owner leaves the question alone: option values, or the prefilled text of a text question. */
+  /** Used when the owner leaves an optional question alone: option values, or the prefilled text of a text question. */
   default?: string[];
 }
 
@@ -53,7 +53,10 @@ export interface CardSpec {
 }
 
 export interface FileRef {
+  /** What the sender called it. The file on disk may carry a shortened form. */
   name: string;
+  /** The words the owner sent with this file in particular. */
+  caption?: string;
   path: string;
   size: number;
   sha256: string;

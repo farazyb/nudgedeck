@@ -11,6 +11,8 @@ export interface PageInput {
   body: string;
   questions: Question[];
   pictures: { name: string; src: string; caption?: string }[];
+  /** The look of card content, given again to each part of the body since outside styles do not reach in. */
+  css: string;
 }
 
 export interface Geometry {
@@ -19,7 +21,7 @@ export interface Geometry {
   boundaries: { y: number; rank: number }[];
   /** Where the chat puts buttons. */
   questions: { name: string; y: number }[];
-  details: { summary: string; from: number; to: number; open: boolean }[];
+  details: { summary: string; from: number; to: number }[];
 }
 
 export async function build(input: PageInput): Promise<Geometry> {
@@ -46,22 +48,13 @@ export async function build(input: PageInput): Promise<Geometry> {
       }
     }
   });
-  const styles = [...parsed.querySelectorAll('style')];
-  const content = document.createDocumentFragment();
-  for (const style of styles) content.append(document.adoptNode(style));
-  for (const child of [...parsed.body.childNodes]) content.append(document.adoptNode(child));
-
-  const tab = el('div', 'nd-tab');
-  if (input.project) tab.append(el('b', undefined, input.project));
-  tab.append(el(input.project ? 'span' : 'b', undefined, input.tool));
-  document.body.insertBefore(tab, doc);
-  doc.append(el('h1', 'nd-title', input.title), content);
-
-  // Which way the card reads follows most of its words.
-  const words = doc.textContent ?? '';
-  const rtl = (words.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g) ?? []).length;
-  const ltr = (words.match(/[A-Za-z\u00C0-\u024F\u0370-\u052F]/g) ?? []).length;
-  if (rtl > ltr) document.body.dir = 'rtl';
+  // The tool's own styles go only where its own content goes.
+  const styles = [...parsed.querySelectorAll('style')].map((style) => {
+    style.remove();
+    return (style.textContent ?? '').replace(/:root\b/g, ':host');
+  });
+  const box = el('div');
+  for (const child of [...parsed.body.childNodes]) box.append(document.adoptNode(child));
 
   const missing = (words: string): HTMLElement => el('span', 'nd-missing', words);
   const shown = new Set<string>();
@@ -72,7 +65,7 @@ export async function build(input: PageInput): Promise<Geometry> {
     shown.add(item.name);
     return image;
   };
-  doc.querySelectorAll('img').forEach((image) => {
+  box.querySelectorAll('img').forEach((image) => {
     const source = image.getAttribute('src') ?? '';
     const named = source.startsWith('nd:') ? input.pictures.find((p) => p.name === source.slice(3)) : undefined;
     if (named) {
@@ -84,18 +77,18 @@ export async function build(input: PageInput): Promise<Geometry> {
   });
 
   // Infinitary's demo recordings and sounds cannot play in a picture.
-  doc.querySelectorAll('[data-inf-demo],[data-inf-sound]').forEach((figure) => {
+  box.querySelectorAll('[data-inf-demo],[data-inf-sound]').forEach((figure) => {
     const kind = figure.hasAttribute('data-inf-demo') ? 'Demo recording' : 'Sound';
     figure.prepend(el('div', 'nd-note', `${kind}, not playable here`));
   });
-  doc.querySelectorAll('canvas,video,audio,iframe,input[type=range]').forEach((node) => node.replaceWith(missing('Something here cannot be drawn')));
+  box.querySelectorAll('canvas,video,audio,iframe,input[type=range]').forEach((node) => node.replaceWith(missing('Something here cannot be drawn')));
 
-  doc.querySelectorAll('[data-inf-new]').forEach((node) => {
+  box.querySelectorAll('[data-inf-new]').forEach((node) => {
     node.prepend(el('span', 'nd-tag', 'New'));
   });
 
   // Wording changes: what was removed and added is marked word by word.
-  doc.querySelectorAll('[data-inf-wording]').forEach((figure) => {
+  box.querySelectorAll('[data-inf-wording]').forEach((figure) => {
     const before = figure.querySelector('[data-inf-before]');
     const after = figure.querySelector('[data-inf-after]');
     if (!before || !after) return;
@@ -129,54 +122,30 @@ export async function build(input: PageInput): Promise<Geometry> {
     after.prepend(el('span', 'nd-wk', 'Proposed'));
   });
 
-  // Every measurement below is of the final letters: a font that arrives later moves the lines.
-  await Promise.all([...document.fonts].map((face) => face.load().catch(() => face)));
-  await document.fonts.ready;
-  await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
-
-  // Tables become one block per row where the columns cannot sit side by side on a phone.
-  const stack = (table: HTMLTableElement, levels: boolean): void => {
-    const rows = [...table.rows];
-    const heads = [...(rows[0]?.cells ?? [])].map((c) => (c.textContent ?? '').trim());
-    const list = el('div', 'nd-stack');
-    for (const row of rows.slice(1)) {
-      const cells = [...row.cells];
-      if (!cells.length) continue;
-      const block = el('div');
-      const name = el('span', 'nd-name');
-      name.append(...cells[0].childNodes);
-      block.append(name);
-      cells.slice(1).forEach((cell, i) => {
-        const line = el('div', 'nd-cell');
-        line.append(el('span', 'nd-head', heads[i + 1] ?? ''));
-        const value = el('span');
-        const level = { high: 3, medium: 2, low: 1 }[cell.getAttribute('data-inf-level') ?? ''];
-        if (levels && level) value.append(el('span', 'nd-level', '●●●'.slice(0, level) + '○○○'.slice(0, 3 - level)), ' ');
-        value.append(...cell.childNodes);
-        line.append(value);
-        block.append(line);
-      });
-      list.append(block);
-    }
-    table.replaceWith(list);
-  };
-  doc.querySelectorAll('table').forEach((table) => {
-    const tradeoff = table.hasAttribute('data-inf-tradeoff');
-    if (tradeoff || table.scrollWidth > table.parentElement!.clientWidth + 1 || (table.rows[0]?.cells.length ?? 0) > 3) stack(table, tradeoff);
-  });
-
   // Questions, where the body places them and otherwise after it.
   const letters = (option: { label: string }, index: number): { key: string; label: string } => {
     const own = option.label.match(/^([A-Z]|\d{1,2})\.\s+([\s\S]*)$/);
     return own ? { key: own[1], label: own[2] } : { key: index < 26 ? String.fromCharCode(65 + index) : String(index + 1), label: option.label };
   };
+
+  // Which way a block reads follows most of its own letters.
+  const reads = (words: string): 'rtl' | 'ltr' | undefined => {
+    const rtl = (words.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g) ?? []).length;
+    const ltr = (words.match(/[A-Za-z\u00C0-\u024F\u0370-\u052F]/g) ?? []).length;
+    return rtl || ltr ? (rtl > ltr ? 'rtl' : 'ltr') : undefined;
+  };
+  const turn = (node: Element, words = node.textContent ?? ''): void => {
+    const direction = reads(words);
+    if (direction && !node.hasAttribute('dir')) node.setAttribute('dir', direction);
+  };
+
   const drawQuestion = (question: Question, number: number): HTMLElement => {
     const section = el('section', 'nd-q');
-    section.dataset.ndQuestion = question.name;
     const head = el('div', 'nd-ql');
     const many = question.kind === 'many' ? ' · choose any' : '';
     const required = question.required ? ' · required' : '';
     head.append(el('span', 'nd-qn', `Question ${number}${many}${required}`), question.label);
+    turn(head, question.label);
     section.append(head);
     (question.options ?? []).forEach((option, i) => {
       const { key, label } = letters(option, i);
@@ -188,41 +157,164 @@ export async function build(input: PageInput): Promise<Geometry> {
       if (option.description) text.append(el('span', 'nd-d', option.description));
       if (option.recommended) text.append(el('span', 'nd-t', 'Recommended'));
       if (option.danger) text.append(el('span', 'nd-t nd-asks', 'Asks once more'));
+      turn(row, `${label} ${option.description ?? ''}`);
       row.append(el('span', 'nd-k', key), text);
       section.append(row);
     });
-    if (question.default?.length) {
+    if (!question.required && question.default?.length) {
       const chosen = question.default.map((v) => question.options?.find((o) => o.value === v)?.label.split(': ')[0] ?? v).join(', ');
-      section.append(el('div', 'nd-qfoot', `If you leave this: ${chosen}`));
+      // The words before the value are English whatever it is in; isolating the value keeps both in order.
+      const foot = el('div', 'nd-qfoot', 'If you leave this: ');
+      foot.dir = 'ltr';
+      foot.append(el('bdi', undefined, chosen));
+      if (reads(chosen) === 'rtl') foot.style.textAlign = 'right';
+      section.append(foot);
     }
     return section;
   };
-  const placed = new Set<string>();
-  input.questions.forEach((question, i) => {
-    const place = [...doc.querySelectorAll('nd-question')].find((n) => n.getAttribute('name') === question.name);
-    const section = drawQuestion(question, i + 1);
-    if (place && !placed.has(question.name)) place.replaceWith(section);
-    else doc.append(section);
-    placed.add(question.name);
-  });
-  doc.querySelectorAll('nd-question').forEach((n) => n.remove());
 
+  const tab = el('div', 'nd-tab');
+  if (input.project) tab.append(el('b', undefined, input.project));
+  tab.append(el(input.project ? 'span' : 'b', undefined, input.tool));
+  document.body.insertBefore(tab, doc);
+  const title = el('h1', 'nd-title', input.title);
+  turn(title);
+  doc.append(title);
+
+  // Each stretch of the body sits in its own shadow tree, so nothing in it can restyle, cover or pass
+  // for the title, the questions or the places where buttons go. The wrapper clips what would reach out.
+  const roots: ShadowRoot[] = [];
+  const stretch = (content: Node): void => {
+    const probe = el('div');
+    probe.append(content);
+    if (!probe.textContent?.trim() && !probe.querySelector('img,svg,table,hr,input,textarea,select,.nd-missing')) return;
+    const wrapper = el('div', 'nd-body');
+    const host = el('div');
+    wrapper.append(host);
+    const root = host.attachShadow({ mode: 'open' });
+    for (const css of [input.css, ...styles]) root.append(el('style', undefined, css));
+    root.append(...probe.childNodes);
+    doc.append(wrapper);
+    roots.push(root);
+  };
+
+  // A question never hides in a folded part, so one that holds a question is laid open.
+  box.querySelectorAll('nd-question').forEach((place) => {
+    for (let fold = place.closest('details'); fold; fold = place.closest('details')) {
+      const open = el('div');
+      const summary = fold.querySelector(':scope > summary');
+      if (summary) {
+        const head = el('p');
+        head.append(el('b', undefined, summary.textContent ?? ''));
+        summary.replaceWith(head);
+      }
+      open.append(...fold.childNodes);
+      fold.replaceWith(open);
+    }
+  });
+
+  const sections: { name: string; node: HTMLElement }[] = [];
+  const ask = (index: number): void => {
+    const node = drawQuestion(input.questions[index], index + 1);
+    sections.push({ name: input.questions[index].name, node });
+    doc.append(node);
+  };
+  const placed = new Set<number>();
+  for (const place of [...box.querySelectorAll('nd-question')]) {
+    const index = input.questions.findIndex((q) => q.name === place.getAttribute('name'));
+    if (index < 0 || placed.has(index)) {
+      place.remove();
+      continue;
+    }
+    const before = document.createRange();
+    before.setStart(box, 0);
+    before.setEndBefore(place);
+    stretch(before.extractContents());
+    place.remove();
+    placed.add(index);
+    ask(index);
+  }
+  const rest = document.createDocumentFragment();
+  rest.append(...box.childNodes);
+  stretch(rest);
+  input.questions.forEach((_, i) => placed.has(i) || ask(i));
+
+  const extra = document.createDocumentFragment();
   for (const item of input.pictures) {
     if (shown.has(item.name)) continue;
     const figure = el('figure');
     figure.append(picture(item));
     if (item.caption) figure.append(el('figcaption', undefined, item.caption));
-    doc.append(figure);
+    extra.append(figure);
   }
+  stretch(extra);
+
+  /** Matches in the body's parts, which a search of the page does not enter. */
+  const all = <T extends Element = HTMLElement>(selector: string): T[] => roots.flatMap((root) => [...root.querySelectorAll<T>(selector)]);
+
+  all('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,figcaption,caption,summary,dt,dd').forEach((node) => turn(node));
+  const everything = [input.title, ...roots.map((root) => [...root.children].map((c) => (c.tagName === 'STYLE' ? '' : c.textContent)).join(' ')), ...input.questions.map((q) => q.label)];
+  if (reads(everything.join(' ')) === 'rtl') document.body.dir = 'rtl';
+
+  // Every measurement below is of the final letters: a font that arrives later moves the lines.
+  const decoded = (): Promise<unknown> => Promise.all(all<HTMLImageElement>('img').map((image) => image.decode().catch(() => {})));
+  await Promise.all([...document.fonts].map((face) => face.load().catch(() => face)));
+  await document.fonts.ready;
+  await decoded();
+
+  // Tables become one block per row where the columns cannot sit side by side on a phone.
+  const stack = (table: HTMLTableElement, tradeoff: boolean): void => {
+    const rows = [...table.rows];
+    const first = rows[0];
+    // Only a row marked as headings is one: otherwise every row, a lone one included, is data.
+    const headed =
+      rows.length > 1 && (tradeoff || first.parentElement?.tagName === 'THEAD' || [...first.cells].every((c) => c.tagName === 'TH'));
+    const heads = headed ? [...first.cells].map((c) => (c.textContent ?? '').trim()) : [];
+    const list = el('div', 'nd-stack');
+    if (table.caption) {
+      const caption = el('p', 'nd-caption');
+      caption.append(...table.caption.childNodes);
+      turn(caption);
+      list.append(caption);
+    }
+    for (const row of rows.slice(headed ? 1 : 0)) {
+      const cells = [...row.cells];
+      if (!cells.length) continue;
+      const block = el('div');
+      if (heads[0]) block.append(el('span', 'nd-head', heads[0]));
+      const name = el('span', 'nd-name');
+      name.append(...cells[0].childNodes);
+      block.append(name);
+      cells.slice(1).forEach((cell, i) => {
+        const line = el('div', heads[i + 1] ? 'nd-cell' : 'nd-cell nd-bare');
+        if (heads[i + 1]) line.append(el('span', 'nd-head', heads[i + 1]));
+        const value = el('span');
+        const level = { high: 3, medium: 2, low: 1 }[cell.getAttribute('data-inf-level') ?? ''];
+        if (tradeoff && level) value.append(el('span', 'nd-level', '●●●'.slice(0, level) + '○○○'.slice(0, 3 - level)), ' ');
+        value.append(...cell.childNodes);
+        line.append(value);
+        block.append(line);
+      });
+      turn(block);
+      list.append(block);
+    }
+    table.replaceWith(list);
+  };
+  all<HTMLTableElement>('table').forEach((table) => {
+    const tradeoff = table.hasAttribute('data-inf-tradeoff');
+    const room = (table.parentElement ?? (table.getRootNode() as ShadowRoot).host).clientWidth;
+    if (table.rows.length && (tradeoff || table.scrollWidth > room + 1 || table.rows[0].cells.length > 3)) stack(table, tradeoff);
+  });
 
   // The first strong words of a paragraph are the card's point; they are highlighted.
-  doc.querySelector(':scope > p > strong, :scope > p > b')?.classList.add('nd-lead');
+  const opening = roots.length ? [...roots[0].children].filter((c) => c.tagName === 'P').flatMap((c) => [...c.children]) : [];
+  opening.find((c) => c.tagName === 'STRONG' || c.tagName === 'B')?.classList.add('nd-lead');
 
   // Folded parts are drawn open; the chat folds them again under their own name.
-  doc.querySelectorAll('details').forEach((d) => (d.open = true));
+  all<HTMLDetailsElement>('details').forEach((d) => (d.open = true));
 
   // Drawings made for a wide screen get larger labels, or are turned on their side when labels would collide.
-  doc.querySelectorAll('svg').forEach((svg) => {
+  const fit = (svg: SVGSVGElement): void => {
     if (svg.parentElement?.closest('svg')) return;
     const box = svg.viewBox.baseVal;
     const labels = [...svg.querySelectorAll('text')];
@@ -231,8 +323,8 @@ export async function build(input: PageInput): Promise<Geometry> {
       const style = getComputedStyle(g);
       return style.fill !== 'none' || style.stroke !== 'none';
     });
-    const scale = svg.getBoundingClientRect().width / box.width;
-    if (!scale || scale >= 0.9) return;
+    const width = svg.getBoundingClientRect().width;
+    if (!width || width / box.width >= 0.9) return;
     const overlaps = (): Set<string> => {
       const frame = svg.getBoundingClientRect();
       const t = labels.map((e) => e.getBoundingClientRect());
@@ -249,67 +341,96 @@ export async function build(input: PageInput): Promise<Geometry> {
     };
     const base = overlaps();
     const own = labels.map((t) => parseFloat(getComputedStyle(t).fontSize) || 12.5);
-    for (let size = 13.5; size >= 11.5; size -= 0.5) {
+    const written = svg.getAttribute('style');
+    const reset = (): void => {
       labels.forEach((t) => {
-        t.style.fontSize = `${size / scale}px`;
+        t.style.fontSize = '';
         t.style.transform = '';
       });
-      let bad = [...overlaps()].filter((x) => !base.has(x));
-      for (const x of bad) {
-        const i = Number(x.slice(1).split('-')[0]);
-        labels[i].style.transform = `translateY(${(size / scale - own[i]) * 0.8}px)`;
+      if (written === null) svg.removeAttribute('style');
+      else svg.setAttribute('style', written);
+    };
+    /** Whether labels of a readable size fit, without new collisions, when the drawing is `across` pixels wide. */
+    const readable = (across: number): boolean => {
+      svg.style.width = `${across}px`;
+      svg.style.maxWidth = 'none';
+      const scale = across / box.width;
+      for (let size = 13.5; size >= 11.5; size -= 0.5) {
+        labels.forEach((t) => {
+          t.style.fontSize = `${size / scale}px`;
+          t.style.transform = '';
+        });
+        let bad = [...overlaps()].filter((x) => !base.has(x));
+        for (const x of bad) {
+          const i = Number(x.slice(1).split('-')[0]);
+          labels[i].style.transform = `translateY(${(size / scale - own[i]) * 0.8}px)`;
+        }
+        bad = [...overlaps()].filter((x) => !base.has(x));
+        if (!bad.length) return true;
       }
-      bad = [...overlaps()].filter((x) => !base.has(x));
-      if (!bad.length) return;
+      return false;
+    };
+    if (readable(width)) return;
+    // On its side it may be longer, but never so long that its short side passes the card's width.
+    const long = Math.min(box.width * 0.92, 690, (width * box.width) / box.height);
+    if (long > width && readable(long)) {
+      const tall = (box.height * long) / box.width;
+      const holder = el('div', 'nd-side');
+      holder.style.height = `${long}px`;
+      svg.replaceWith(holder);
+      holder.append(svg);
+      Object.assign(svg.style, {
+        position: 'absolute',
+        top: '0',
+        left: '50%',
+        height: `${tall}px`,
+        transformOrigin: '0 0',
+        transform: `translateX(${tall / 2}px) rotate(90deg)`,
+      });
+      return;
     }
-    labels.forEach((t, i) => {
-      t.style.transform = '';
-      t.style.fontSize = `${Math.max(own[i], 14)}px`;
-    });
-    const long = Math.min(box.width * 0.92, 690);
-    const tall = (box.height * long) / box.width;
-    const holder = el('div', 'nd-side');
-    holder.style.height = `${long}px`;
-    svg.replaceWith(holder);
-    holder.append(svg);
-    svg.setAttribute(
-      'style',
-      `position:absolute;top:0;left:50%;width:${long}px;max-width:none;height:${tall}px;transform-origin:0 0;transform:translateX(${tall / 2}px) rotate(90deg)`,
-    );
-  });
+    // Neither way reads, so the drawing keeps its shape and its words are set out below it.
+    reset();
+    const list = el('ul', 'nd-labels');
+    for (const label of labels) if (label.textContent?.trim()) list.append(el('li', undefined, label.textContent.trim()));
+    [...list.children].forEach((item) => turn(item));
+    svg.after(list);
+  };
+  all<SVGSVGElement>('svg').forEach(fit);
 
-  await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+  await decoded();
 
   // Where the drawing may be cut.
   const atoms: [number, number][] = [];
   const atom = (rect: DOMRect): void => {
     if (rect.height > 0 && rect.width > 0) atoms.push([rect.top + window.scrollY, rect.bottom + window.scrollY]);
   };
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.textContent?.trim() || node.parentElement?.closest('svg,style')) continue;
-    range.selectNodeContents(node);
-    for (const rect of range.getClientRects()) atom(rect);
+  for (const tree of [document.body, ...roots]) {
+    const walker = document.createTreeWalker(tree, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim() || node.parentElement?.closest('svg,style')) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) atom(rect);
+    }
+    tree.querySelectorAll('svg,img,tr,.nd-o,.nd-tab,.nd-side,.nd-missing,hr').forEach((n) => atom(n.getBoundingClientRect()));
   }
-  document.querySelectorAll('svg,img,tr,.nd-o,.nd-tab,.nd-side,.nd-missing,hr').forEach((n) => atom(n.getBoundingClientRect()));
 
   const boundaries: Geometry['boundaries'] = [];
   const top = (n: Element): number => n.getBoundingClientRect().top + window.scrollY;
   const bottom = (n: Element): number => n.getBoundingClientRect().bottom + window.scrollY;
-  doc.querySelectorAll(':scope > *, details > *').forEach((n) => boundaries.push({ y: top(n) - 2, rank: 2 }));
-  doc.querySelectorAll('li,tr,.nd-o,.nd-stack > div').forEach((n) => boundaries.push({ y: top(n) - 2, rank: 1 }));
-  doc.querySelectorAll('h1,h2,h3,h4,h5,.nd-ql').forEach((n) => {
+  const blocks = [...doc.children, ...roots.flatMap((root) => [...root.children].filter((c) => c.tagName !== 'STYLE')), ...all('details > *')];
+  blocks.forEach((n) => boundaries.push({ y: top(n) - 2, rank: 2 }));
+  [...doc.querySelectorAll('.nd-o'), ...all('li,tr,.nd-stack > div')].forEach((n) => boundaries.push({ y: top(n) - 2, rank: 1 }));
+  [...doc.querySelectorAll(':scope > h1, :scope > .nd-q > .nd-ql'), ...all('h1,h2,h3,h4,h5')].forEach((n) => {
     boundaries.push({ y: top(n) - 8, rank: 3 }, { y: bottom(n) + 2, rank: -1 }, { y: bottom(n) + 6, rank: -1 });
   });
 
-  const details: Geometry['details'] = [...doc.querySelectorAll('details')].map((d) => ({
+  const details: Geometry['details'] = all('details').map((d) => ({
     summary: d.querySelector(':scope > summary')?.textContent?.trim() || 'More',
     from: Math.round(top(d)),
     to: Math.round(bottom(d) + 8),
-    // A question must not hide behind a folded part.
-    open: Boolean(d.querySelector('.nd-q')),
   }));
-  const questions = [...doc.querySelectorAll<HTMLElement>('.nd-q')].map((n) => ({ name: n.dataset.ndQuestion!, y: Math.round(bottom(n) + 2) }));
+  const questions = sections.map(({ name, node }) => ({ name, y: Math.round(bottom(node) + 2) }));
   return { height: Math.ceil(document.body.getBoundingClientRect().bottom + window.scrollY), atoms, boundaries, questions, details };
 }

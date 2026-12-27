@@ -13,6 +13,8 @@ const secret = TOKEN.split(':')[1];
 test('the token file and the state are readable by their owner alone', async () => {
   const it = await world();
   after(() => it.close());
+  // The first tool's key is what creates the file of keys.
+  await it.client();
   assert.equal(statSync(it.home.dir).mode & 0o777, 0o700);
   for (const file of ['token', 'keys.json', 'state.db']) assert.equal(statSync(join(it.home.dir, file)).mode & 0o777, 0o600, file);
 });

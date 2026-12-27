@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { privateDir, readIfPresent, writePrivate } from './paths.ts';
 import { addSecret } from './redact.ts';
 
@@ -15,10 +16,14 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = { port: 47821, theme: 'light', apiBase: 'https://api.telegram.org' };
 
-/** `install` lets a tool ask and collect; `admin` changes who owns the bot, so it is never given to tools. */
-export interface Keys {
-  install: string;
-  admin: string;
+/** The name a tool connects under. It is what the chat shows and what decides which questions it may read. */
+export const TOOL_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
+
+/** Another process of this copy is listening to the bot. */
+export class AlreadyRunning extends Error {
+  constructor() {
+    super('NudgeDeck is already running.');
+  }
 }
 
 export class Home {
@@ -70,16 +75,56 @@ export class Home {
     rmSync(join(this.dir, 'token'), { force: true });
   }
 
-  keys(): Keys {
+  /**
+   * The local socket for this copy's own commands. It sits in the private folder, so no other user
+   * can take its place and receive what is sent to it, as they could on a port.
+   */
+  get socket(): string {
+    const path = join(this.dir, 'service.sock');
+    // Longer socket names are cut short by the system, without saying so.
+    if (Buffer.byteLength(path) > 100) throw new Error(`${this.dir} is too long a path for NudgeDeck. Set NUDGEDECK_HOME to a shorter one.`);
+    return path;
+  }
+
+  /** Held by whoever listens to the bot, since Telegram allows one. The system frees it if the process dies. */
+  lock(): () => void {
+    const path = join(this.dir, 'service.lock');
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('BEGIN EXCLUSIVE');
+    } catch {
+      db.close();
+      throw new AlreadyRunning();
+    }
+    return () => db.close();
+  }
+
+  private secret(): string {
     const path = join(this.dir, 'keys.json');
     let text = readIfPresent(path);
     if (!text) {
-      text = JSON.stringify({ install: randomBytes(32).toString('base64url'), admin: randomBytes(32).toString('base64url') });
+      text = JSON.stringify({ install: randomBytes(32).toString('base64url') });
       writePrivate(path, text);
     }
-    const keys = JSON.parse(text) as Keys;
-    addSecret(keys.install);
-    addSecret(keys.admin);
-    return keys;
+    const { install } = JSON.parse(text) as { install: string };
+    addSecret(install);
+    return install;
+  }
+
+  /** A key that says which tool holds it: the name, signed with this copy's secret. */
+  toolKey(tool: string): string {
+    if (!TOOL_NAME.test(tool)) throw new Error('A tool name is up to 40 letters, digits, dots, dashes or underscores.');
+    const key = `${tool}.${createHmac('sha256', this.secret()).update(tool).digest('base64url')}`;
+    addSecret(key);
+    return key;
+  }
+
+  /** The tool a key was made for, or nothing when the key is not one of this copy's. */
+  toolOf(key: string): string | undefined {
+    const tool = key.slice(0, Math.max(0, key.lastIndexOf('.')));
+    if (!TOOL_NAME.test(tool)) return undefined;
+    const expected = Buffer.from(this.toolKey(tool));
+    const given = Buffer.from(key);
+    return given.length === expected.length && timingSafeEqual(given, expected) ? tool : undefined;
   }
 }

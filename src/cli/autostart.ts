@@ -1,4 +1,3 @@
-/* Starting the service at login: a systemd user unit on Linux, a launch agent on macOS. */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';

@@ -1,4 +1,3 @@
-/* A running service on a private folder, paired with the fake Telegram's owner. */
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +30,8 @@ export interface World {
   service: Awaited<ReturnType<typeof startService>>;
   logs: string[];
   restart(): Promise<void>;
-  client(name?: string): Promise<Client>;
+  /** A tool connected with the key made for `name`; `claims` is what it says about itself. */
+  client(name?: string, claims?: string): Promise<Client>;
   call(client: Client, tool: string, input: object): Promise<any>;
   close(): Promise<void>;
 }
@@ -53,11 +53,11 @@ export async function world(options: ServiceOptions & { paired?: boolean } = {})
       await it.service.close();
       it.service = await startService(home, settings);
     },
-    async client(name = 'claude-code') {
-      const client = new Client({ name, version: '1.0.0' });
+    async client(name = 'claude-code', claims = name) {
+      const client = new Client({ name: claims, version: '1.0.0' });
       await client.connect(
         new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${it.service.port}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${home.keys().install}` } },
+          requestInit: { headers: { authorization: `Bearer ${home.toolKey(name)}` } },
         }),
       );
       clients.push(client);

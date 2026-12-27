@@ -1,13 +1,13 @@
-/* The running service: listens to Telegram, works the queues and hands extensions their host. */
 import { insertCard, reviseCard, closeCard } from './cards.ts';
 import type { Home } from './config.ts';
 import { loadCard, newSignal, view, label, type Context, type Renderer } from './context.ts';
-import { deliveryJobs, markReceived } from './deliver.ts';
-import type { Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
+import { deliveryFailed, deliveryJobs, markReceived } from './deliver.ts';
+import type { Delivery, Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
 import { dropPictures, keepPictures, sendFiles } from './files.ts';
-import { handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
-import type { CardSpec, CardView, FileRef } from './model.ts';
+import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
+import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
+import { createHash } from 'node:crypto';
 import { owner } from './owner.ts';
 import { enqueue, runLane } from './queue.ts';
 import { errorText, stderrLog, type Log } from './redact.ts';
@@ -73,16 +73,22 @@ export class Core {
     }
     const listeners = this.listeners();
     const ready = (): boolean => this.ready;
+    const failed = deliveryFailed(this.ctx);
     this.running.push(
-      runLane(this.ctx, 'chat', deliveryJobs(this.ctx), ready),
-      runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready),
+      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed),
+      runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed),
     );
     this.flushAlbums(listeners, 0);
     this.loops.push(this.poll(listeners), this.dispatch());
   }
 
-  async stop(): Promise<void> {
+  /** Ends every wait, ahead of `stop`, so callers can still be answered. */
+  quit(): void {
     this.abort.abort();
+  }
+
+  async stop(): Promise<void> {
+    this.quit();
     clearTimeout(this.albumTimer);
     this.ctx.signal.emit('event');
     await Promise.all(this.running.map((r) => r.stop()));
@@ -103,12 +109,23 @@ export class Core {
       if (!card) throw new Error(`There is no question ${id}.`);
       return card;
     };
+    const ref = (id: number | undefined) => (id === undefined ? undefined : { id, version: mine(id).version });
     const prepared = (spec: CardSpec): CardSpec => {
       if (!this.ready) throw new Error(NOT_SET_UP);
       return keepPictures(ctx, spec);
     };
     return {
-      ask: (spec, options) => insertCard(ctx, source, prepared(spec), options?.key),
+      stopping: this.abort.signal,
+      ask: (spec, options) => {
+        const kept = prepared(spec);
+        const key = options?.key ?? (options?.once ? createHash('sha256').update(JSON.stringify(kept)).digest('hex') : undefined);
+        return ctx.store.tx(() => {
+          // Whether the answer was collected does not matter: asking again must not send again.
+          const asked =
+            key && ctx.store.get<{ id: number }>("SELECT id FROM cards WHERE source=? AND key=? AND status<>'closed' ORDER BY id DESC LIMIT 1", source, key);
+          return asked ? view(ctx, loadCard(ctx, asked.id)!) : insertCard(ctx, source, kept, key);
+        });
+      },
       revise: (id, spec) => {
         mine(id);
         return reviseCard(ctx, id, prepared(spec));
@@ -121,29 +138,8 @@ export class Core {
         const card = own(id);
         return card && view(ctx, card);
       },
-      pending: (key) => {
-        const row = ctx.store.get<{ id: number }>(
-          "SELECT id FROM cards WHERE source=? AND key=? AND (status='open' OR (status='answered' AND delivered_at IS NULL)) ORDER BY id DESC LIMIT 1",
-          source,
-          key,
-        );
-        return row && view(ctx, loadCard(ctx, row.id)!);
-      },
       changed: (id, milliseconds, signal) =>
-        new Promise<void>((resolve) => {
-          const done = (): void => {
-            clearTimeout(timer);
-            ctx.signal.off(`card:${id}`, done);
-            signal?.removeEventListener('abort', done);
-            this.abort.signal.removeEventListener('abort', done);
-            resolve();
-          };
-          const timer = setTimeout(done, milliseconds);
-          ctx.signal.once(`card:${id}`, done);
-          signal?.addEventListener('abort', done);
-          this.abort.signal.addEventListener('abort', done);
-          if (signal?.aborted || this.abort.signal.aborted) done();
-        }),
+        this.next(`card:${id}`, milliseconds, signal),
       received: (id) => {
         mine(id);
         ctx.store.tx(() => {
@@ -152,15 +148,15 @@ export class Core {
       },
       tell: (origin, text, options) => {
         if (!this.ready) throw new Error(NOT_SET_UP);
-        const card = options?.card === undefined ? undefined : mine(options.card).id;
+        const card = ref(options?.card);
         const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
-        say(ctx, text, { head, origin, card });
+        return say(ctx, text, { head, origin, card });
       },
       sendFiles: async (origin, paths, options) => {
         if (!this.ready) throw new Error(NOT_SET_UP);
-        const card = options?.card === undefined ? undefined : mine(options.card).id;
-        return sendFiles(ctx, origin, paths, { caption: options?.caption, card });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card: ref(options?.card) });
       },
+      delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
       listen: (handler, options) => {
         this.listening.set(source, { handler, messages: options?.messages === true });
         ctx.signal.emit('event');
@@ -172,6 +168,42 @@ export class Core {
         this.routes.set(path, handler);
       },
     };
+  }
+
+  /** Resolves on the named signal, when the time runs out, when the caller goes or the service stops. */
+  private next(event: string, milliseconds: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const stopping = this.abort.signal;
+      const done = (): void => {
+        clearTimeout(timer);
+        this.ctx.signal.off(event, done);
+        signal?.removeEventListener('abort', done);
+        stopping.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, milliseconds);
+      this.ctx.signal.once(event, done);
+      signal?.addEventListener('abort', done);
+      stopping.addEventListener('abort', done);
+      if (signal?.aborted || stopping.aborted) done();
+    });
+  }
+
+  private async delivery(queued: number[], milliseconds: number, signal?: AbortSignal): Promise<Delivery> {
+    const until = Date.now() + milliseconds;
+    for (;;) {
+      let waiting = false;
+      for (const id of queued) {
+        const job = this.ctx.store.get<{ status: string; error: string | null }>('SELECT status, error FROM jobs WHERE id=?', id);
+        if (job?.status === 'failed') return { state: 'failed', reason: job.error ?? 'Telegram refused it.' };
+        waiting ||= Boolean(job);
+      }
+      // Disconnecting drops what was queued, which must not read as delivered.
+      if (!this.ctx.home.token()) return { state: 'failed', reason: 'NudgeDeck was disconnected.' };
+      if (!waiting) return { state: 'delivered' };
+      if (Date.now() >= until || signal?.aborted || this.abort.signal.aborted) return { state: 'queued' };
+      await this.next('settled', until - Date.now(), signal);
+    }
   }
 
   private listeners(): Listeners {
@@ -206,8 +238,9 @@ export class Core {
         await this.sleep(1000);
         continue;
       }
+      const bot = botId(token);
       // Each bot numbers its updates itself.
-      const offset = `offset:${botId(token)}`;
+      const offset = `offset:${bot}`;
       try {
         const updates = await ctx.telegram.call<Update[]>(
           'getUpdates',
@@ -218,7 +251,7 @@ export class Core {
         failures = 0;
         for (const update of updates) {
           if (this.abort.signal.aborted) return;
-          await this.handle(listeners, update, offset);
+          await this.handle(listeners, update, offset, bot);
         }
       } catch (error) {
         if (this.abort.signal.aborted) return;
@@ -232,12 +265,15 @@ export class Core {
   }
 
   /** The update's effects and the note that it was read are written together, so it is acted on once. */
-  private async handle(listeners: Listeners, update: Update, offset: string): Promise<void> {
+  private async handle(listeners: Listeners, update: Update, offset: string, bot: string): Promise<void> {
     const { ctx } = this;
     const next = String(update.update_id + 1);
     let after: (() => Promise<void>) | undefined;
     try {
       ctx.store.tx(() => {
+        // The token may have been replaced while this update was on its way; inside the transaction,
+        // no new pairing can begin between this check and acting on it.
+        if (botId(ctx.home.token() ?? '') !== bot) return;
         after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET));
         ctx.store.setMeta(offset, next);
       });
@@ -291,8 +327,8 @@ export class Core {
           const row = ctx.store.get<{ id: number; payload: string }>('SELECT id, payload FROM events WHERE source=? ORDER BY id LIMIT 1', source);
           if (!row) break;
           try {
-            const event = this.event(source, JSON.parse(row.payload) as StoredEvent);
-            if (event) await listener.handler(event);
+            // Held as it was when it happened: a later version of the card is not what was answered.
+            await listener.handler(JSON.parse(row.payload) as OwnerEvent);
             ctx.store.run('DELETE FROM events WHERE id=?', row.id);
           } catch (error) {
             ctx.log(`${source} did not take an event, it will be offered again: ${errorText(error)}`);
@@ -315,19 +351,4 @@ export class Core {
     }
     ctx.signal.off('event', nudge);
   }
-
-  private event(source: string, stored: StoredEvent): OwnerEvent | undefined {
-    if (stored.kind === 'message') return { kind: 'message', text: stored.text, files: stored.files };
-    const card = loadCard(this.ctx, stored.card);
-    if (card?.source !== source) return undefined;
-    const shown = view(this.ctx, card);
-    if (stored.kind === 'answer') return { kind: 'answer', card: shown };
-    const reply = shown.replies.find((r) => r.id === stored.reply);
-    return reply && { kind: 'reply', card: shown, reply };
-  }
 }
-
-type StoredEvent =
-  | { kind: 'answer'; card: number }
-  | { kind: 'reply'; card: number; reply: number }
-  | { kind: 'message'; text: string; files: FileRef[] };

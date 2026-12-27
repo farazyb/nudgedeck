@@ -1,4 +1,4 @@
-/* What happens to a card: asked, revised, picked, sent, closed. All state changes are in one transaction with the jobs that show them. */
+/* Every change to a card's state is in one transaction with the jobs that show it. */
 import { changed, loadCard, saveDraft, view, type Context, type LoadedCard } from './context.ts';
 import { emptyDraft, pick, resolve, write, type Draft } from './draft.ts';
 import { actionsOf, type Answer, type CardSpec, type CardView, type FileRef } from './model.ts';
@@ -52,8 +52,7 @@ export function closeCard(ctx: Context, id: number, note: string): void {
 }
 
 function dropReview(ctx: Context, card: LoadedCard): void {
-  const messageId = card.picks.review?.messageId;
-  if (messageId) enqueue(ctx, 'delete', { messageId });
+  if (card.picks.review) enqueue(ctx, 'review', { id: card.id }, { once: true });
 }
 
 function store(ctx: Context, card: LoadedCard, draft: Draft): void {
@@ -87,7 +86,7 @@ export function pressAction(ctx: Context, card: LoadedCard, index: number): Pres
   if (!action) return 'gone';
   const asks = Boolean(card.data.questions?.length);
   if (!asks && !action.danger) return send(ctx, card, card.picks, index);
-  store(ctx, card, { ...card.picks, review: { action: index, step: asks ? 'check' : 'danger', messageId: card.picks.review?.messageId } });
+  store(ctx, card, { ...card.picks, review: { action: index, step: asks ? 'check' : 'danger' } });
   return 'review';
 }
 
@@ -121,7 +120,7 @@ function send(ctx: Context, card: LoadedCard, draft: Draft, index: number): Pres
   );
   if (!done.changes) return 'gone';
   enqueue(ctx, 'refresh', { id: card.id }, { once: true });
-  if (draft.review) enqueue(ctx, 'sent', { id: card.id, action: index, messageId: draft.review.messageId });
+  if (draft.review) enqueue(ctx, 'sent', { id: card.id });
   ctx.store.run('UPDATE cards SET draft=? WHERE id=?', JSON.stringify({ ...draft, review: undefined }), card.id);
   changed(ctx, card.id);
   return 'answered';

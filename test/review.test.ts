@@ -1,6 +1,7 @@
 /* Intent: picks are seen before sending, a missing required answer is named, a default applies and a dangerous choice asks once more. */
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { OWNER } from './fake-telegram.ts';
 import { world } from './helpers.ts';
 
 test('review names what is missing, uses a default and asks once more before a dangerous choice', async () => {
@@ -36,6 +37,48 @@ test('review names what is missing, uses a default and asks once more before a d
   const answered = await it.call(agent, 'collect', { question_id: asked.question_id });
   assert.deepEqual(answered.answers.branches.picked, ['All of them']);
   assert.deepEqual(answered.answers.backup, { question: 'Back up first?', answer: 'Yes', picked: ['Yes'], default_used: true });
+});
+
+/* Intent, from the review: several picks and written words are checked and sent together, and a default is used only for a question left alone. */
+test('several picks and written words are reviewed, sent and collected as chosen', async () => {
+  const it = await world();
+  after(() => it.close());
+  const agent = await it.client();
+  const asked = await it.call(agent, 'ask', {
+    title: 'Plan dinner',
+    project: 'recipe-box',
+    questions: [
+      { name: 'sides', question: 'Which sides?', options: ['Soup', 'Salad', { label: 'Everything', danger: true }], multiple: true, default: 'Soup' },
+      { name: 'when', question: 'When?', options: ['Today', 'Friday'], default: 'Today' },
+    ],
+    wait_seconds: 0,
+  });
+  await it.fake.until(() => it.fake.buttons().length, 'the card');
+  it.fake.tap('☐ B · Salad');
+  it.fake.tap('☐ C · Everything');
+  it.fake.tap('✎ Something else');
+  await it.fake.until(() => it.fake.texts().some((t) => t.includes('Write your answer to question 2')), 'the writing prompt');
+  const prompt = [...it.fake.chat.values()].find((m) => m.params.text?.includes('Write your answer to question 2'))!;
+  it.fake.send(OWNER, { text: 'Saturday morning' }, prompt.id);
+  await it.fake.until(
+    () => it.service.core.ctx.store.get<{ draft: string }>('SELECT draft FROM cards WHERE id=?', asked.question_id)!.draft.includes('Saturday'),
+    'the words to be kept',
+  );
+
+  it.fake.tap('Review and send');
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Send'), 'the review');
+  const review = it.fake.texts().at(-1)!;
+  assert.match(review, /1\. Which sides\?\n→ Salad; Everything\n/);
+  assert.match(review, /2\. When\?\n→ written: Saturday morning/);
+  assert.doesNotMatch(review, /\(default\)/);
+  it.fake.tap('Send');
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Yes, send'), 'the second question');
+  it.fake.tap('Yes, send');
+  await it.fake.until(() => it.fake.texts().some((t) => t.startsWith('Sent at')), 'the sent note');
+
+  const { answers } = await it.call(agent, 'collect', { question_id: asked.question_id });
+  assert.deepEqual(answers.sides, { question: 'Which sides?', answer: 'Salad; Everything', picked: ['Salad', 'Everything'] });
+  assert.deepEqual(answers.when, { question: 'When?', answer: 'written: Saturday morning', picked: [], written: 'Saturday morning' });
 });
 
 /* Intent: a replaced question can no longer be answered. */

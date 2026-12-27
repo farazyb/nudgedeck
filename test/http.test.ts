@@ -4,14 +4,17 @@ import { request } from 'node:http';
 import { after, test } from 'node:test';
 import { world } from './helpers.ts';
 
-function post(port: number, path: string, headers: Record<string, string>): Promise<number> {
+const LIST = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+
+function post(port: number, path: string, headers: Record<string, string>, body = LIST): Promise<number> {
   return new Promise((resolve, reject) => {
-    const sent = request({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json', ...headers } }, (response) => {
+    // Its own connection: the service closes one whose body it would not read.
+    const sent = request({ host: '127.0.0.1', port, path, method: 'POST', agent: false, headers: { 'content-type': 'application/json', ...headers } }, (response) => {
       response.resume();
       resolve(response.statusCode!);
     });
     sent.on('error', reject);
-    sent.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }));
+    sent.end(body);
   });
 }
 
@@ -19,7 +22,7 @@ test('a foreign Host, a foreign Origin and a missing or wrong key are refused', 
   const it = await world();
   after(() => it.close());
   const { port } = it.service;
-  const key = `Bearer ${it.home.keys().install}`;
+  const key = `Bearer ${it.home.toolKey('claude-code')}`;
   const good = { host: `127.0.0.1:${port}`, authorization: key, accept: 'application/json, text/event-stream' };
 
   assert.equal(await post(port, '/mcp', good), 200);
@@ -29,6 +32,22 @@ test('a foreign Host, a foreign Origin and a missing or wrong key are refused', 
   assert.equal(await post(port, '/mcp', { ...good, origin: 'null' }), 403);
   assert.equal(await post(port, '/mcp', { host: good.host }), 401);
   assert.equal(await post(port, '/api/ask', { ...good, authorization: 'Bearer wrong' }), 401);
-  // The key tools hold does not open the owner's commands.
-  assert.equal(await post(port, '/admin/status', good), 401);
+  // Another tool's name in front of this key's signature.
+  assert.equal(await post(port, '/mcp', { ...good, authorization: key.replace('claude-code.', 'codex.') }), 401);
+  // What the owner's own commands ask is answered on the private socket alone.
+  assert.equal(await post(port, '/status', good), 404);
+});
+
+// Intent: the review's finding that one malformed or oversized request must not stop or swell the service.
+test('a malformed target and an oversized body are refused, and the service goes on answering', async () => {
+  const it = await world();
+  after(() => it.close());
+  const { port } = it.service;
+  const good = { host: `127.0.0.1:${port}`, authorization: `Bearer ${it.home.toolKey('claude-code')}`, accept: 'application/json, text/event-stream' };
+
+  assert.equal(await post(port, '//[', good), 404);
+  const large = 'x'.repeat(5 * 1024 * 1024);
+  assert.equal(await post(port, '/mcp', good, large), 413);
+  assert.equal(await post(port, '/api/tell', good, large), 400);
+  assert.equal(await post(port, '/mcp', good), 200);
 });

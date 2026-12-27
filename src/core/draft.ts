@@ -7,17 +7,20 @@ export interface Draft {
   /** Grows with every change, so a Send button can tell whether it still shows the current picks. */
   rev: number;
   /** The open review or confirmation: which button led there, and how far along it is. */
-  review?: { action: number; step: 'check' | 'danger'; messageId?: number };
+  review?: { action: number; step: 'check' | 'danger' };
 }
 
 export const emptyDraft = (): Draft => ({ picks: {}, written: {}, rev: 0 });
+
+/** Question names come from tools, so one like "constructor" must not find what every object inherits. */
+export const own = <T>(record: Record<string, T>, name: string): T | undefined => (Object.hasOwn(record, name) ? record[name] : undefined);
 
 export const takesWriteIn = (q: Question): boolean => q.kind === 'text' || q.writeIn === true;
 
 export function pick(q: Question, draft: Draft, option: number): Draft {
   const value = q.options?.[option]?.value;
   if (value === undefined) return draft;
-  const before = draft.picks[q.name] ?? [];
+  const before = own(draft.picks, q.name) ?? [];
   const selected = before.includes(value);
   const after = q.kind === 'many' ? (selected ? before.filter((v) => v !== value) : [...before, value]) : selected ? [] : [value];
   const written = { ...draft.written };
@@ -37,17 +40,18 @@ export interface Resolved {
   danger: boolean;
 }
 
-/** What pressing this button would send, with defaults filled in. */
+/** What pressing this button would send. Only an optional question left alone takes its default. */
 export function resolve(spec: CardSpec, draft: Draft, action: Action): Resolved {
-  const fields: Record<string, FieldAnswer> = {};
+  // No prototype, so a question named "__proto__" is stored like any other.
+  const fields = Object.create(null) as Record<string, FieldAnswer>;
   const missing: Question[] = [];
   let danger = action.danger === true;
   for (const q of spec.questions ?? []) {
-    const values = (draft.picks[q.name] ?? []).filter((v) => q.options?.some((o) => o.value === v));
-    const written = draft.written[q.name];
+    const values = (own(draft.picks, q.name) ?? []).filter((v) => q.options?.some((o) => o.value === v));
+    const written = own(draft.written, q.name);
     if (values.length || written) {
       fields[q.name] = { values, ...(written ? { text: written.text, files: written.files } : {}) };
-    } else if (q.default?.length) {
+    } else if (!q.required && q.default?.length) {
       fields[q.name] = q.kind === 'text' ? { values: [], text: q.default.join('\n'), defaulted: true } : { values: q.default, defaulted: true };
     } else {
       fields[q.name] = { values: [] };
@@ -63,6 +67,8 @@ export function fieldWords(q: Question, field: FieldAnswer): string {
   const picked = field.values.map((v) => q.options?.find((o) => o.value === v)?.label ?? v);
   const parts = [...picked];
   if (field.text) parts.push(picked.length || q.kind !== 'text' ? `written: ${field.text}` : field.text);
-  for (const file of field.files ?? []) parts.push(`file: ${file.name}`);
+  const files = field.files ?? [];
+  // With one file the written words are its words; with several, each says which are its own.
+  for (const file of files) parts.push(`file: ${file.name}${files.length > 1 && file.caption ? ` (${file.caption})` : ''}`);
   return parts.join('; ');
 }

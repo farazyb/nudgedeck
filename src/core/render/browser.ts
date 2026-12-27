@@ -1,4 +1,3 @@
-/* Finding a Chromium-family browser to draw with, and fetching a small one when there is none. */
 import { accessSync, constants, existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import puppeteer, { type Browser } from 'puppeteer-core';

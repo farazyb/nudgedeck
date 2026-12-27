@@ -1,8 +1,6 @@
-/* `nudgedeck mcp`: a stdio MCP server that passes each call to the running service. */
 import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { ADDRESS } from '../core/http.ts';
 import { serverFactory, type Call } from './server.ts';
 
 interface Paths {
@@ -20,13 +18,13 @@ export function absolute(input: unknown, folder = process.cwd()): unknown {
   };
 }
 
-export function serviceCall(port: number, key: string): Call {
-  return (operation, input, tool, signal) =>
+export function serviceCall(socketPath: string, key: string): Call {
+  return (operation, input, _tool, signal) =>
     new Promise((done, fail) => {
-      const body = JSON.stringify({ input: absolute(input), tool });
+      const body = JSON.stringify({ input: absolute(input) });
       // node:http rather than fetch, which gives up on an answer that takes minutes.
       const sent = request(
-        { host: ADDRESS, port, path: `/api/${operation}`, method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' } },
+        { socketPath, path: `/api/${operation}`, method: 'POST', signal, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' } },
         (response) => {
           let text = '';
           response.setEncoding('utf8');
@@ -44,12 +42,13 @@ export function serviceCall(port: number, key: string): Call {
         },
       );
       sent.on('error', (error: NodeJS.ErrnoException) => {
-        fail(error.code === 'ECONNREFUSED' ? new Error('The NudgeDeck service is not running. Start it with "nudgedeck start".') : error);
+        const stopped = error.code === 'ECONNREFUSED' || error.code === 'ENOENT';
+        fail(stopped ? new Error('The NudgeDeck service is not running. Start it with "nudgedeck start".') : error);
       });
       sent.end(body);
     });
 }
 
-export function runStdio(version: string, port: number, key: string): void {
-  serveStdio(serverFactory(version, serviceCall(port, key), () => 'An AI tool'));
+export function runStdio(version: string, socketPath: string, tool: string, key: string): void {
+  serveStdio(serverFactory(version, serviceCall(socketPath, key), () => tool));
 }

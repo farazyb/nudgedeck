@@ -27,6 +27,25 @@ export function owner(store: Store): Owner | undefined {
   return text ? (JSON.parse(text) as Owner) : undefined;
 }
 
+/** Grows each time the chat the service writes to changes, so work begun for the old one can tell. */
+export function generation(store: Store): number {
+  return Number(store.meta('generation') ?? 0);
+}
+
+/**
+ * The bot or its owner changed. Everything queued or recorded for the old chat is void: message ids,
+ * buttons, downloads and commands. Tools' own messages still wait for whoever owns the bot next.
+ */
+export function handOver(store: Store): void {
+  store.tx(() => {
+    store.run("DELETE FROM jobs WHERE NOT (kind='files' OR (kind='text' AND json_extract(payload,'$.origin') IS NOT NULL))");
+    store.run('DELETE FROM albums');
+    store.run('DELETE FROM messages');
+    store.run('DELETE FROM replies WHERE pending=1');
+    store.setMeta('generation', String(generation(store) + 1));
+  });
+}
+
 const clean = (code: string): string => code.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const digest = (code: string): string => createHash('sha256').update(clean(code)).digest('hex');
 
@@ -71,6 +90,7 @@ export function tryPairing(store: Store, message: Message, now: number): Owner |
       return undefined;
     }
     const found: Owner = { userId: message.from.id, chatId: message.chat.id, name: message.from.first_name || message.from.username || 'the owner' };
+    if (owner(store)?.chatId !== found.chatId) handOver(store);
     store.setMeta('pairing', JSON.stringify({ ...pairing, state: 'paired' }));
     store.setMeta('owner', JSON.stringify(found));
     return found;

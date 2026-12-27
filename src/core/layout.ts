@@ -1,4 +1,4 @@
-import { takesWriteIn, type Draft } from './draft.ts';
+import { own, takesWriteIn, type Draft } from './draft.ts';
 import { actionsOf, type CardSpec, type Option, type Question } from './model.ts';
 
 /** A card as it sits in the chat: pictures or text, with the places where buttons go. */
@@ -6,7 +6,7 @@ export type Block =
   | { t: 'picture'; file?: string; fileId?: string; width: number; height: number }
   | { t: 'text'; text: string }
   | { t: 'question'; name: string }
-  | { t: 'details'; summary: string; blocks: Block[]; open?: boolean }
+  | { t: 'details'; summary: string; blocks: Block[] }
   | { t: 'actions' };
 
 export interface Layout {
@@ -22,7 +22,7 @@ export interface Button {
   style?: 'success' | 'primary' | 'danger';
 }
 
-const cut = (text: string, limit: number): string => {
+export const cut = (text: string, limit: number): string => {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
 };
@@ -37,7 +37,7 @@ export function optionKey(option: Option, index: number): { key: string; label: 
 function questionRows(spec: CardSpec, draft: Draft, id: number, version: number, qi: number, prefix: boolean): Button[][] {
   const q = spec.questions![qi];
   const tag = prefix ? `${qi + 1}` : '';
-  const picked = draft.picks[q.name] ?? [];
+  const picked = own(draft.picks, q.name) ?? [];
   const rows: Button[][] = (q.options ?? []).map((option, oi) => {
     const { key, label } = optionKey(option, oi);
     const on = picked.includes(option.value);
@@ -46,7 +46,7 @@ function questionRows(spec: CardSpec, draft: Draft, id: number, version: number,
     return [{ text: `${mark}${tag}${key} · ${cut(short, 44)}`, callback_data: `p:${id}:${version}:${qi}:${oi}`, ...(on ? { style: 'success' as const } : {}) }];
   });
   if (takesWriteIn(q)) {
-    const written = draft.written[q.name];
+    const written = own(draft.written, q.name);
     const words = written ? written.text || written.files.map((f) => f.name).join(', ') : '';
     const idle = q.kind === 'text' ? '✎ Write your answer' : '✎ Something else';
     rows.push([
@@ -78,17 +78,28 @@ export function rowsFor(block: Block, spec: CardSpec, draft: Draft, id: number, 
 
 export type InputBlock = Record<string, unknown>;
 
-/** The blocks of one rich message. `open` is false once the card takes no more answers. */
-export function richBlocks(layout: Layout, spec: CardSpec, draft: Draft, id: number, open: boolean, footer?: string): InputBlock[] {
+/**
+ * The blocks of one rich message. `open` is false once the card takes no more answers; `header`
+ * names the source on a card's later messages, whose pictures do not show it.
+ */
+export function richBlocks(
+  layout: Layout,
+  spec: CardSpec,
+  draft: Draft,
+  id: number,
+  open: boolean,
+  { header, footer }: { header?: string; footer?: string } = {},
+): InputBlock[] {
   const convert = (blocks: Block[]): InputBlock[] =>
     blocks.flatMap((block): InputBlock[] => {
       if (block.t === 'picture') return [{ type: 'photo', photo: { type: 'photo', media: block.fileId ?? `attach://${block.file}` } }];
       if (block.t === 'text') return [{ type: 'paragraph', text: block.text }];
-      if (block.t === 'details') return [{ type: 'details', summary: block.summary, blocks: convert(block.blocks), ...(block.open ? { is_open: true } : {}) }];
+      if (block.t === 'details') return [{ type: 'details', summary: block.summary, blocks: convert(block.blocks) }];
       if (!open) return [];
       return rowsFor(block, spec, draft, id, layout.version).map((buttons) => ({ type: 'buttons', buttons }));
     });
   const out = convert(layout.blocks);
+  if (header) out.unshift({ type: 'paragraph', text: header });
   if (footer) out.push({ type: 'paragraph', text: footer });
   return out;
 }
@@ -100,20 +111,27 @@ export interface Part {
   holds: Block[];
 }
 
-/** For the fallbacks: each set of buttons hangs on the message just above where it belongs. */
-export function parts(layout: Layout): Part[] {
+/**
+ * For the fallbacks: each set of buttons hangs on the message just above where it belongs, and every
+ * message names `source`, since each stands on its own.
+ */
+export function parts(layout: Layout, source: string): Part[] {
   const out: Part[] = [];
+  const words = (text: string): void => {
+    for (const chunk of chunks(text, 4096 - source.length - 1)) {
+      out.push({ text: chunk.startsWith(`${source}\n`) ? chunk : `${source}\n${chunk}`, holds: [] });
+    }
+  };
   const last = (): Part => {
-    if (!out.length) out.push({ text: '…', holds: [] });
+    if (!out.length) words('…');
     return out[out.length - 1];
   };
   const walk = (blocks: Block[]): void => {
     for (const block of blocks) {
       if (block.t === 'picture') out.push({ picture: { file: block.file, fileId: block.fileId }, holds: [] });
-      else if (block.t === 'text') {
-        for (const chunk of chunks(block.text)) out.push({ text: chunk, holds: [] });
-      } else if (block.t === 'details') {
-        out.push({ text: block.summary, holds: [] });
+      else if (block.t === 'text') words(block.text);
+      else if (block.t === 'details') {
+        words(block.summary);
         walk(block.blocks);
       } else last().holds.push(block);
     }
@@ -137,4 +155,11 @@ export function chunks(text: string, limit = 4096): string[] {
   }
   if (rest) out.push(rest);
   return out;
+}
+
+/** A long message in as many pages as it needs; each page after the first says whose it is. */
+export function paginate(text: string, source: string): string[] {
+  const head = `${source} (continued)\n`;
+  const [first = '', ...rest] = chunks(text, 4096 - head.length);
+  return [first, ...rest.map((page) => `${head}${page}`)];
 }

@@ -1,57 +1,89 @@
-/* The long-running service: the core, the MCP tools and the local address. */
 import { readFileSync } from 'node:fs';
-import type { Home } from '../core/config.ts';
+import { request } from 'node:http';
+import { AlreadyRunning, type Home } from '../core/config.ts';
 import type { Renderer } from '../core/context.ts';
 import { Core } from '../core/core.ts';
 import type { Extension } from '../core/extension.ts';
-import { reply, serve } from '../core/http.ts';
+import { serve } from '../core/http.ts';
 import { owner } from '../core/owner.ts';
 import { stderrLog, type Log } from '../core/redact.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
 import { mcpExtension } from '../mcp/http.ts';
 
-export const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const PACKAGE = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string; private?: boolean };
+export const VERSION = PACKAGE.version;
+/** False until the name on npm is this project's, so nothing installs someone else's package under it. */
+export const PUBLISHED = PACKAGE.private !== true;
 
 export interface ServiceOptions {
   renderer?: Renderer;
   log?: Log;
   extensions?: Extension[];
   pollSeconds?: number;
+  now?: () => number;
 }
 
-export async function startService(home: Home, options: ServiceOptions = {}): Promise<{ core: Core; port: number; close(): Promise<void> }> {
+export interface Service {
+  core: Core;
+  port: number;
+  close(): Promise<void>;
+}
+
+export async function startService(home: Home, options: ServiceOptions = {}): Promise<Service> {
   const log = options.log ?? stderrLog;
-  const keys = home.keys();
-  const core = new Core({
-    home,
-    renderer: options.renderer ?? new BrowserRenderer(home),
-    extensions: [mcpExtension(VERSION, keys.install), ...(options.extensions ?? [])],
-    log,
-    pollSeconds: options.pollSeconds,
-  });
-  const admin = new Map([
-    [
-      '/admin/status',
-      (_: unknown, response: Parameters<typeof reply>[0]) =>
-        reply(response, { version: VERSION, pid: process.pid, ready: core.ready, owner: owner(core.ctx.store)?.name }),
-    ],
-  ]);
-  // The address is taken first, so a second copy stops before it touches Telegram.
-  const http = await serve({ port: home.config().port, keys, routes: core.routes, admin, log }).catch(async (error) => {
-    core.ctx.store.close();
-    throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
-      ? new Error(`Port ${home.config().port} is taken. NudgeDeck may already be running.`)
-      : error;
-  });
-  await core.start();
-  return {
-    core,
-    port: (http.server.address() as { port: number }).port,
-    async close() {
-      await core.stop();
-      await http.close();
-    },
-  };
+  // Before anything touches Telegram or the queue, so two copies never work at once.
+  const release = home.lock();
+  let core: Core | undefined;
+  try {
+    core = new Core({
+      home,
+      renderer: options.renderer ?? new BrowserRenderer(home),
+      extensions: [mcpExtension(VERSION), ...(options.extensions ?? [])],
+      log,
+      pollSeconds: options.pollSeconds,
+      now: options.now,
+    });
+    const running = core;
+    const port = home.config().port;
+    const http = await serve({
+      port,
+      socket: home.socket,
+      toolOf: (key) => home.toolOf(key),
+      routes: running.routes,
+      status: () => ({ version: VERSION, pid: process.pid, ready: running.ready, owner: owner(running.ctx.store)?.name }),
+      log,
+    }).catch((error) => {
+      throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+        ? new Error(`Another program uses port ${port}. Set a different "port" in ${home.dir}/config.json.`)
+        : error;
+    });
+    await running.start();
+    return {
+      core: running,
+      port: http.port,
+      async close() {
+        // Waiting calls are told first, then no new ones are taken, and only then does the state close.
+        running.quit();
+        await http.close();
+        await running.stop();
+        release();
+      },
+    };
+  } catch (error) {
+    core?.ctx.store.close();
+    release();
+    throw error;
+  }
+}
+
+/** Starts the service unless another process of this copy already listens to the bot. */
+export async function startIfAlone(home: Home, options: ServiceOptions = {}): Promise<Service | undefined> {
+  try {
+    return await startService(home, options);
+  } catch (error) {
+    if (error instanceof AlreadyRunning) return undefined;
+    throw error;
+  }
 }
 
 export interface Status {
@@ -61,15 +93,16 @@ export interface Status {
   owner?: string;
 }
 
-/** The running service's own account of itself, or nothing when it is not running. */
-export async function serviceStatus(home: Home): Promise<Status | undefined> {
-  try {
-    const answer = await fetch(`http://127.0.0.1:${home.config().port}/admin/status`, {
-      headers: { authorization: `Bearer ${home.keys().admin}` },
-      signal: AbortSignal.timeout(2000),
+/** The running service's own account of itself, or nothing when it does not answer. */
+export function serviceStatus(home: Home): Promise<Status | undefined> {
+  return new Promise((resolve) => {
+    const sent = request({ socketPath: home.socket, path: '/status', signal: AbortSignal.timeout(2000) }, (response) => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => (text += chunk));
+      response.on('end', () => resolve(response.statusCode === 200 ? (JSON.parse(text) as Status) : undefined));
     });
-    return answer.ok ? ((await answer.json()) as Status) : undefined;
-  } catch {
-    return undefined;
-  }
+    sent.on('error', () => resolve(undefined));
+    sent.end();
+  });
 }

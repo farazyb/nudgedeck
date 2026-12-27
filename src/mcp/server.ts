@@ -1,4 +1,3 @@
-/* The MCP face of the four tools, the same over HTTP and stdio. */
 import { McpServer, type McpServerFactory } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 import { INPUTS, type Operation } from './schema.ts';
@@ -16,22 +15,13 @@ const DESCRIPTIONS: Record<Operation, { title: string; description: string }> = 
   send_file: { title: 'Send files to the phone', description: 'Send files from this computer to the phone, unchanged and with their names.' },
 };
 
-const CLIENT_INFO = 'io.modelcontextprotocol/clientInfo';
-
-interface Client {
-  name?: string;
-  title?: string;
-}
-
-export function serverFactory(version: string, call: Call, fallbackName: (request?: Request) => string): McpServerFactory {
+/** `toolOf` names the caller from its connection; what a client says about itself is not used. */
+export function serverFactory(version: string, call: Call, toolOf: (request?: Request) => string): McpServerFactory {
   return (context) => {
     const server = new McpServer({ name: 'nudgedeck', version });
     for (const operation of Object.keys(INPUTS) as Operation[]) {
       server.registerTool(operation, { ...DESCRIPTIONS[operation], inputSchema: INPUTS[operation] as z.ZodObject }, async (input, extra) => {
-        // Newer clients name themselves on every request; older ones once, when they connect.
-        const client = (extra.mcpReq._meta?.[CLIENT_INFO] as Client | undefined) ?? server.server.getClientVersion();
-        const tool = (client?.title || client?.name || fallbackName(context.requestInfo)).slice(0, 40);
-        const value = await call(operation, input, tool, extra.mcpReq.signal);
+        const value = await call(operation, input, toolOf(context.requestInfo), extra.mcpReq.signal);
         return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
       });
     }

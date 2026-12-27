@@ -22,33 +22,43 @@ export type OwnerEvent =
   | { kind: 'message'; text: string; files: FileRef[] };
 
 export interface SendFilesResult {
+  /** Copied aside and queued; `delivery` of `queued` says whether they arrived. */
   sent: FileRef[];
   /** Files too large or unreadable, each with the words the owner was told. */
   refused: { path: string; reason: string }[];
+  queued: number[];
 }
 
-export type Route = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>;
+export type Delivery = { state: 'delivered' } | { state: 'queued' } | { state: 'failed'; reason: string };
+
+/** `tool` is the name the request's key was made for. */
+export type Route = (request: IncomingMessage, response: ServerResponse, tool: string) => void | Promise<void>;
 
 export interface Host {
-  /** A new card. `key` lets the same question be found again instead of asked twice. */
-  ask(spec: CardSpec, options?: { key?: string }): CardView;
+  /** Aborts when the service is stopping, so nothing keeps waiting on it. */
+  readonly stopping: AbortSignal;
+  /**
+   * A new card. With `key`, or `once` to use the content as the key, an open or answered card asked
+   * that way before is returned instead, and nothing is sent.
+   */
+  ask(spec: CardSpec, options?: { key?: string; once?: boolean }): CardView;
   /** Replaces a card with a new version; the old one stops taking answers. */
   revise(id: number, spec: CardSpec): CardView;
   /** Takes the card's buttons away, saying why. For answers given elsewhere. */
   close(id: number, note: string): void;
   card(id: number): CardView | undefined;
-  /** The card asked with this key whose answer has not reached its asker yet. */
-  pending(key: string): CardView | undefined;
   /** Resolves when the card changes, the time runs out or the signal aborts. */
   changed(id: number, milliseconds: number, signal?: AbortSignal): Promise<void>;
   /** The answer reached the asker; the card says so. */
   received(id: number): void;
-  /** A message that asks nothing. `card` puts it under that card. */
-  tell(origin: Origin, text: string, options?: { title?: string; card?: number }): void;
+  /** A message that asks nothing. `card` puts it under that card. Returns what `delivery` follows. */
+  tell(origin: Origin, text: string, options?: { title?: string; card?: number }): number[];
   sendFiles(origin: Origin, paths: string[], options?: { caption?: string; card?: number }): Promise<SendFilesResult>;
+  /** Waits for queued messages to reach Telegram, up to the time given. */
+  delivery(queued: number[], milliseconds: number, signal?: AbortSignal): Promise<Delivery>;
   /** Events arrive at least once, in order, and survive a restart. */
   listen(handler: (event: OwnerEvent) => Promise<void>, options?: { messages?: boolean }): void;
   command(name: string, description: string, handler: (argument: string) => Promise<string | void>): void;
-  /** An HTTP endpoint on this computer, behind the same Host, Origin and key checks as MCP. */
+  /** An HTTP endpoint on this computer for tools holding a key, behind the same checks as MCP. */
   route(path: string, handler: Route): void;
 }

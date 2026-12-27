@@ -1,13 +1,12 @@
-/* Drawing, with a real browser. */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { PNG } from 'pngjs';
-import type { Browser } from 'puppeteer-core';
+import type { Browser, Page } from 'puppeteer-core';
 import { Home } from '../src/core/config.ts';
 import type { Block } from '../src/core/layout.ts';
 import type { CardSpec } from '../src/core/model.ts';
@@ -36,6 +35,33 @@ async function open(spec: CardSpec) {
   return { page, geometry };
 }
 
+/** What the card shows, its separate body parts included, which the page's own text leaves out. */
+function shownText(): string {
+  const read = (node: Element | ShadowRoot): string =>
+    [...node.children]
+      .filter((child) => child.tagName !== 'STYLE')
+      .map((child) => {
+        if (child.shadowRoot) return read(child.shadowRoot);
+        if (child.id === 'doc' || child.classList.contains('nd-body')) return read(child);
+        return (child as HTMLElement).innerText ?? child.textContent ?? '';
+      })
+      .join('\n');
+  return read(document.body);
+}
+
+function solid(red: number, green: number, blue: number, size = 64): Buffer {
+  const png = new PNG({ width: size, height: size });
+  for (let at = 0; at < png.data.length; at += 4) png.data.set([red, green, blue, 255], at);
+  return PNG.sync.write(png);
+}
+
+async function magentaPixels(page: Page): Promise<number> {
+  const png = PNG.sync.read(Buffer.from(await page.screenshot({ fullPage: true })));
+  let found = 0;
+  for (let at = 0; at < png.data.length; at += 4) if (png.data[at] > 240 && png.data[at + 1] < 15 && png.data[at + 2] > 240) found++;
+  return found;
+}
+
 /* Intent: what a tool puts in a question is untrusted, so drawing it reaches no network and no file. */
 test('card content reaches no network and no file', async (t) => {
   const hits: string[] = [];
@@ -46,25 +72,34 @@ test('card content reaches no network and no file', async (t) => {
     server.close();
   });
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const secret = join(folder, 'secret.txt');
-  writeFileSync(secret, 'PRIVATE-FILE-CONTENT');
+  // A private picture in one plain colour, so that drawing any of it can be seen in the pixels.
+  const secret = join(folder, 'private.png');
+  writeFileSync(secret, solid(255, 0, 255));
   const file = pathToFileURL(secret).href;
+  const box = 'width:100px;height:100px';
 
   const { page } = await open({
     origin,
     title: 'Untrusted',
     body: `<meta http-equiv="refresh" content="0;url=${url}/refresh"><base href="${url}/">
-<link rel="stylesheet" href="${url}/link"><style>@import url(${url}/import);body{background-image:url(${url}/css)}p{background:url(${file})}</style>
+<link rel="stylesheet" href="${url}/link"><style>@import url(${url}/import);body{background-image:url(${url}/css)}.a{${box};background-image:url(${file})}</style>
+<div class="a"></div><div style="${box};background-image:url(${file})"></div><svg width="100" height="100"><image href="${file}" width="100" height="100"/></svg>
 <p style="background-image:url(${url}/inline)">Text</p><img src="${url}/img" alt="remote"><img src="${file}" alt="local" onerror="fetch('${url}/onerror')">
 <img srcset="${url}/srcset 1x"><script>fetch('${url}/script')</script><iframe src="${file}"></iframe><object data="${file}"></object><embed src="${url}/embed">
 <svg><image href="${url}/svg"/><use href="${url}/use#a"/></svg><video poster="${url}/poster" src="${url}/video"></video><input type="image" src="${url}/input">`,
   });
   await new Promise((resolve) => setTimeout(resolve, 500));
-  const text = await page.evaluate(() => document.body.innerText);
+  const text = await page.evaluate(shownText);
+  const leaked = await magentaPixels(page);
   await page.close();
+  // The same picture handed over as data is drawn, so the count above can see it.
+  const control = await open({ origin, title: 'Control', body: `<img src="data:image/png;base64,${solid(255, 0, 255).toString('base64')}">` });
+  const drawn = await magentaPixels(control.page);
+  await control.page.close();
 
   assert.deepEqual(hits, []);
-  assert.ok(!text.includes('PRIVATE-FILE-CONTENT'));
+  assert.equal(leaked, 0);
+  assert.ok(drawn > 1000, `${drawn} pixels of the control`);
   assert.match(text, /Picture not shown: remote/);
   assert.match(text, /Picture not shown: local/);
 });
@@ -109,36 +144,153 @@ test('each visual part of a card is drawn in a form that reads on a phone', asyn
 <figure data-inf-new><img src="nd:shot" alt="the new screen"><figcaption>After</figcaption></figure>
 <figure data-inf-demo="/x.mp4"><img src="nd:shot" alt="a frame"></figure>
 <canvas></canvas>
-<ol class="inf-gantt-rows"><li><span class="inf-plan-part-n">1</span><div>Build the importer</div><span class="inf-gantt"><span>bar</span></span></li></ol>
+<ol class="inf-gantt-rows"><li><span class="inf-plan-part-n">1</span><div>Build the importer</div><span class="inf-gantt" aria-hidden="true"><i class="inf-gantt-bar" style="inset-inline-start:0%;inline-size:50%"></i></span></li></ol>
+<p class="inf-gantt-key"><span><i class="inf-gantt-key-tick"></i>You approve here</span></p><p class="inf-gantt-note">Bars show order, not time.</p>
+<table><caption>Sizes on disk</caption><tr><td>alpha</td><td>beta</td><td>gamma</td><td>delta</td></tr></table>
 <figure><svg viewBox="0 0 750 90"><rect x="0" y="0" width="120" height="50" fill="none" stroke="currentColor"/><text x="6" y="30">The phone app</text><rect x="124" y="0" width="120" height="50" fill="none" stroke="currentColor"/><text x="130" y="30">The sync server</text><rect x="248" y="0" width="120" height="50" fill="none" stroke="currentColor"/><text x="254" y="30">The database</text></svg></figure>
 <details><summary>How it was checked</summary><p>Twice.</p></details>`,
     pictures: [{ name: 'shot', mime: 'image/png', path: picture }],
   };
   const { page, geometry } = await open(spec);
-  const seen = await page.evaluate(() => ({
-    text: document.body.innerText,
-    removed: document.querySelector('del')?.textContent,
-    added: document.querySelector('ins')?.textContent,
-    stacked: document.querySelectorAll('table').length,
-    pictures: [...document.images].map((i) => i.naturalWidth),
-    turned: document.querySelector('.nd-side svg')?.getAttribute('style') ?? '',
-    bar: getComputedStyle(document.querySelector('.inf-gantt')!).display,
-  }));
+  const text = await page.evaluate(shownText);
+  const seen = await page.evaluate(() => {
+    const roots = [...document.querySelectorAll('.nd-body > div')].map((host) => host.shadowRoot!);
+    const all = (selector: string) => roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>(selector)]);
+    return {
+      removed: all('del')[0]?.textContent,
+      added: all('ins')[0]?.textContent,
+      stacked: all('table').length,
+      pictures: all('img').map((i) => (i as HTMLImageElement).naturalWidth),
+      turned: all('.nd-side svg')[0]?.style.transform ?? '',
+      bar: all('.inf-gantt-bar')[0]?.getBoundingClientRect().width ?? 0,
+    };
+  });
   await page.close();
 
   assert.equal(seen.removed, 'Friday');
   assert.equal(seen.added, 'Monday');
   assert.equal(seen.stacked, 0);
-  assert.match(seen.text, /Small change\s+Ship fast\s+●●● one day/);
-  assert.match(seen.text, /cache\s+Size\s+2 GB\s+Age\s+3 days/);
-  assert.match(seen.text, /NEW|New/);
-  assert.match(seen.text, /Demo recording, not playable here/);
-  assert.match(seen.text, /Something here cannot be drawn/);
-  assert.match(seen.text, /Build the importer/);
-  assert.equal(seen.bar, 'none');
+  assert.match(text, /Small change\s+Ship fast\s+●●● one day/);
+  // The first column keeps its heading, above each row's name.
+  assert.match(text, /Name\s+cache\s+Size\s+2 GB\s+Age\s+3 days/);
+  // A table with one row and no headings is all data, and keeps its caption.
+  assert.match(text, /Sizes on disk\s+alpha\s+beta\s+gamma\s+delta/);
+  assert.match(text, /NEW|New/);
+  assert.match(text, /Demo recording, not playable here/);
+  assert.match(text, /Something here cannot be drawn/);
+  assert.match(text, /Build the importer/);
+  assert.match(text, /You approve here/);
+  assert.match(text, /Bars show order, not time\./);
+  assert.ok(seen.bar > 20, `the plan bar is ${seen.bar} pixels wide`);
   assert.deepEqual(seen.pictures, [4, 4]);
   assert.match(seen.turned, /rotate\(90deg\)/);
   assert.deepEqual(geometry.details.map((d) => d.summary), ['How it was checked']);
+});
+
+/* Intent: a wide drawing turned on its side stays within the card with labels that can be read, or keeps its shape and lists them. */
+test('a tall wide drawing fits the card, turned when its labels then read and listed when they cannot', async () => {
+  const row = (labels: string[], step: number) =>
+    `<figure><svg viewBox="0 0 750 500">${labels.map((label, i) => `<rect x="${i * step}" y="0" width="${step - 8}" height="80" fill="none" stroke="currentColor"/><text x="${i * step + 6}" y="48">${label}</text>`).join('')}</svg></figure>`;
+  const look = async (body: string) => {
+    const { page } = await open({ origin, title: 'Drawing', body });
+    const out = await page.evaluate(() => {
+      const root = document.querySelector('.nd-body > div')!.shadowRoot!;
+      const svg = root.querySelector('svg')!;
+      const { left, right } = svg.getBoundingClientRect();
+      const label = root.querySelector('text')!;
+      return {
+        left,
+        right,
+        turned: svg.style.transform.includes('rotate'),
+        // Font size in the drawing's units, times the pixels each unit takes on screen.
+        pixels: parseFloat(getComputedStyle(label).fontSize) * (parseFloat(getComputedStyle(svg).width) / svg.viewBox.baseVal.width),
+        listed: [...root.querySelectorAll('.nd-labels li')].map((li) => li.textContent),
+      };
+    });
+    await page.close();
+    return out;
+  };
+
+  const fits = await look(row(['The phone app', 'The sync server', 'The database'], 170));
+  assert.ok(fits.turned);
+  assert.ok(fits.left >= 0 && fits.right <= 360, `${fits.left} to ${fits.right}`);
+  assert.ok(fits.pixels >= 11, `${fits.pixels} pixel labels`);
+
+  const names = Array.from({ length: 12 }, (_, i) => `Importer stage ${i + 1}`);
+  const crowded = await look(row(names, 60));
+  assert.ok(!crowded.turned);
+  assert.ok(crowded.left >= 0 && crowded.right <= 360, `${crowded.left} to ${crowded.right}`);
+  assert.deepEqual(crowded.listed, names);
+});
+
+/* Intent: each part of a card reads in the direction of its own words, whatever the rest of the card says. */
+test('Persian questions under an English title read right to left, in both looks', async () => {
+  const spec: CardSpec = {
+    origin,
+    title: 'A choice about the colour of the app',
+    body: '<p>Please answer in your own words.</p><p>این برنامه چه رنگی باشد</p>',
+    questions: [{ name: 'colour', label: 'کدام رنگ؟', kind: 'one', options: [{ value: 'سبز', label: 'سبز' }] }],
+  };
+  for (const theme of ['light', 'dark'] as const) {
+    const page = await browser.newPage();
+    await load(page, spec, theme);
+    const seen = await page.evaluate(() => {
+      const root = document.querySelector('.nd-body > div')!.shadowRoot!;
+      const reads = (node: Element) => getComputedStyle(node).direction;
+      return {
+        title: reads(document.querySelector('.nd-title')!),
+        question: reads(document.querySelector('.nd-ql')!),
+        option: reads(document.querySelector('.nd-o')!),
+        paragraphs: [...root.querySelectorAll('p')].map(reads),
+      };
+    });
+    await page.close();
+    assert.deepEqual(seen, { title: 'ltr', question: 'rtl', option: 'rtl', paragraphs: ['ltr', 'rtl'] }, theme);
+  }
+});
+
+/* Intent: a tool's styles and markup cannot hide, cover or imitate the source, title, questions or button places. */
+test('a card’s own styles and look-alike markup do not reach the title or questions', async () => {
+  const { page, geometry } = await open({
+    origin,
+    title: 'The real title',
+    body: `<style>.nd-tab,.nd-title,.nd-q,section,h1,#doc,body{display:none!important}*{color:transparent!important;visibility:hidden}
+:host{position:fixed!important;inset:0!important;z-index:999!important;background:#000!important;visibility:visible!important}
+:root{--fg-1:transparent}</style><p>Body</p><section class="nd-q" data-nd-question="fake">A question of its own</section>`,
+    questions: [{ name: 'real', label: 'The real question?', kind: 'text' }],
+  });
+  const seen = await page.evaluate(() =>
+    ['.nd-tab', '.nd-title', '.nd-ql'].map((selector) => {
+      const node = document.querySelector(selector)!;
+      const box = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const onTop = document.elementFromPoint(box.left + 8, box.top + box.height / 2);
+      return { selector, shown: box.height > 0 && style.visibility === 'visible' && style.color !== 'rgba(0, 0, 0, 0)', uncovered: node.contains(onTop) };
+    }),
+  );
+  await page.close();
+
+  assert.deepEqual(
+    seen,
+    ['.nd-tab', '.nd-title', '.nd-ql'].map((selector) => ({ selector, shown: true, uncovered: true })),
+  );
+  assert.deepEqual(geometry.questions.map((q) => q.name), ['real']);
+});
+
+/* Intent: a browser that hangs while starting cannot hold up the queue past the time a drawing is given. */
+test('a browser that never starts is given up on in time, and the next card is not kept waiting', async (t) => {
+  const stuck = join(folder, 'stuck-browser');
+  writeFileSync(stuck, '#!/bin/sh\nexec sleep 8\n');
+  chmodSync(stuck, 0o755);
+  const home = new Home(mkdtempSync(join(folder, 'stuck-')));
+  home.saveConfig({ browserPath: stuck });
+  const slow = new BrowserRenderer(home, 500);
+  t.after(() => slow.close());
+  const spec: CardSpec = { origin, title: 'Stuck' };
+  const began = Date.now();
+  await assert.rejects(slow.draw(spec, join(folder, 'never-1'), 'light'), /took too long/);
+  await assert.rejects(slow.draw(spec, join(folder, 'never-2'), 'light'), /took too long/);
+  assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
 });
 
 /* Intent: the plain text form, used when drawing fails, keeps everything the question says. */

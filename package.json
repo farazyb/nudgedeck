@@ -1,6 +1,7 @@
 {
   "name": "nudgedeck",
   "version": "0.1.0",
+  "private": true,
   "description": "Answer your AI agents from Telegram: one service with an MCP server, on your own computer and your own bot.",
   "license": "MIT",
   "type": "module",

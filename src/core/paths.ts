@@ -15,7 +15,7 @@ export function privateDir(path: string): string {
   return path;
 }
 
-export function writePrivate(path: string, content: string): void {
+export function writePrivate(path: string, content: string | Uint8Array): void {
   const next = `${path}.next`;
   writeFileSync(next, content, { mode: 0o600 });
   chmodSync(next, 0o600);

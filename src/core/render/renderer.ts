@@ -1,5 +1,5 @@
-/* Turns a card into the pictures and button places of a chat message. */
-import { mkdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
 import type { Config, Home } from '../config.ts';
@@ -9,13 +9,15 @@ import type { CardSpec } from '../model.ts';
 import { installedBrowsers, launch } from './browser.ts';
 import { build, type Geometry, type PageInput } from './page.ts';
 import { slices, type Atom, type Boundary } from './slices.ts';
-import { SCALE, stylesheet, WIDTH } from './theme.ts';
+import { CSS, SCALE, stylesheet, WIDTH } from './theme.ts';
 
 /** Tall enough to read a long card in few pictures, short enough that Telegram shows each at full width. */
 export const SLICE_HEIGHT = 640;
 /** Past this a card goes as text instead. */
 export const DRAW_LIMIT = 20_000;
 const IDLE = 60_000;
+/** A browser that will not close is left behind rather than waited for. */
+const CLOSE_LIMIT = 5000;
 
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
@@ -26,6 +28,7 @@ function input(spec: CardSpec): PageInput {
     project: spec.origin.project,
     body: spec.body ?? '',
     questions: spec.questions ?? [],
+    css: CSS,
     pictures: (spec.pictures ?? []).map((p) => ({
       name: p.name,
       caption: p.caption,
@@ -38,7 +41,6 @@ interface Plan {
   from: number;
   to: number;
   summary: string;
-  open: boolean;
   inner: Plan[];
 }
 
@@ -59,12 +61,14 @@ function nest(details: Geometry['details']): Plan[] {
 
 export class BrowserRenderer implements Renderer {
   private readonly home: Home;
+  private readonly limit: number;
   private browser?: Promise<Browser>;
   private idle?: NodeJS.Timeout;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(home: Home) {
+  constructor(home: Home, limit = DRAW_LIMIT) {
     this.home = home;
+    this.limit = limit;
   }
 
   private executable(): string {
@@ -74,17 +78,23 @@ export class BrowserRenderer implements Renderer {
   }
 
   private open(): Promise<Browser> {
-    this.browser ??= launch(this.executable()).then(
+    if (this.browser) return this.browser;
+    // Only the browser still in use is forgotten: a dropped one may end long after its successor began.
+    const forget = (): void => {
+      if (this.browser === opening) this.browser = undefined;
+    };
+    const opening: Promise<Browser> = launch(this.executable()).then(
       (browser) => {
-        browser.once('disconnected', () => (this.browser = undefined));
+        browser.once('disconnected', forget);
         return browser;
       },
       (error) => {
-        this.browser = undefined;
+        forget();
         throw error;
       },
     );
-    return this.browser;
+    this.browser = opening;
+    return opening;
   }
 
   draw(spec: CardSpec, folder: string, theme: Config['theme']): Promise<Block[]> {
@@ -98,13 +108,20 @@ export class BrowserRenderer implements Renderer {
     clearTimeout(this.idle);
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('drawing took too long')), DRAW_LIMIT);
+      timer = setTimeout(() => reject(new Error('drawing took too long')), this.limit);
     });
+    // Drawn aside, so work that outlasts its time cannot write over a later drawing of the card.
+    const aside = `${folder}.${randomUUID()}`;
+    const work = this.render(spec, aside, theme);
     try {
-      return await Promise.race([this.render(spec, folder, theme), late]);
+      const blocks = await Promise.race([work, late]);
+      rmSync(folder, { recursive: true, force: true });
+      renameSync(aside, folder);
+      return blocks;
     } catch (error) {
-      // A browser that hung or died is not reused.
-      await this.close();
+      // A browser that hung or died is not reused, and nothing waits for it to go.
+      void this.close();
+      void work.catch(() => {}).finally(() => rmSync(aside, { recursive: true, force: true }));
       throw error;
     } finally {
       clearTimeout(timer);
@@ -129,7 +146,9 @@ export class BrowserRenderer implements Renderer {
     clearTimeout(this.idle);
     const browser = this.browser;
     this.browser = undefined;
-    await browser?.then((b) => b.close()).catch(() => {});
+    if (!browser) return;
+    const closed = browser.then((b) => b.close()).catch(() => {});
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, CLOSE_LIMIT).unref())]);
   }
 }
 
@@ -191,7 +210,7 @@ async function compose(page: Page, geometry: Geometry, folder: string): Promise<
       } else {
         const part = stop.part!;
         const blocks = await range(part.from, part.to, part.inner);
-        out.push({ t: 'details', summary: part.summary, blocks, ...(part.open ? { open: true } : {}) });
+        out.push({ t: 'details', summary: part.summary, blocks });
         at = part.to;
       }
     }

@@ -1,8 +1,7 @@
-/* Changes to which bot and whose account this copy serves. */
 import type { Home } from './config.ts';
 import type { Store } from './store.ts';
 import { Telegram, type User } from './telegram.ts';
-import { owner } from './owner.ts';
+import { handOver, owner } from './owner.ts';
 
 export interface Bot {
   id: number;
@@ -19,34 +18,39 @@ export function botId(token: string): string {
   return token.split(':')[0];
 }
 
-/** A different bot has never heard from the owner, so it has to be proved again. */
+/**
+ * A different bot has never heard from the owner, so it has to be proved again. The old owner is
+ * forgotten before the new token is saved, so there is no moment when one is used with the other.
+ */
 export function replaceToken(home: Home, store: Store, token: string): { keptOwner: boolean } {
   const previous = home.token();
+  const same = previous !== undefined && botId(previous) === botId(token);
+  if (!same) forgetOwner(store);
   home.saveToken(token);
-  const keptOwner = previous !== undefined && botId(previous) === botId(token) && owner(store) !== undefined;
-  if (!keptOwner) store.tx(() => {
+  return { keptOwner: same && owner(store) !== undefined };
+}
+
+function forgetOwner(store: Store): void {
+  store.tx(() => {
     store.setMeta('owner', undefined);
     store.setMeta('pairing', undefined);
+    handOver(store);
   });
-  return { keptOwner };
 }
 
 /** Forgets the bot and its owner. Open questions close, since nobody can answer them. */
 export async function disconnect(home: Home, store: Store): Promise<void> {
   const token = home.token();
   const who = owner(store);
+  store.tx(() => {
+    forgetOwner(store);
+    store.run('DELETE FROM jobs');
+    store.run("UPDATE cards SET status='closed', closed_note='NudgeDeck was disconnected before this was answered.' WHERE status='open'");
+  });
   if (token && who) {
     await new Telegram(token, home.config().apiBase)
       .call('deleteMyCommands', { scope: { type: 'chat', chat_id: who.chatId } })
       .catch(() => {});
   }
   home.forgetToken();
-  store.tx(() => {
-    store.setMeta('owner', undefined);
-    store.setMeta('pairing', undefined);
-    store.run("UPDATE cards SET status='closed', closed_note='NudgeDeck was disconnected before this was answered.' WHERE status='open'");
-    store.run('DELETE FROM jobs');
-    store.run('DELETE FROM albums');
-    store.run('DELETE FROM messages');
-  });
 }

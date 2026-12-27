@@ -22,7 +22,7 @@ export interface Context {
   renderer: Renderer;
   log: Log;
   now: () => number;
-  /** 'job' when work was queued; 'card:<id>' when a card changed. */
+  /** 'job' when work was queued; 'settled' when a run of a job ended; 'card:<id>' when a card changed. */
   signal: EventEmitter;
 }
 

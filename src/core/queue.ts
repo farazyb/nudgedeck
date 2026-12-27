@@ -1,17 +1,35 @@
 import type { Context } from './context.ts';
+import { generation } from './owner.ts';
 import { errorText } from './redact.ts';
 import { NetworkError, TelegramError } from './telegram.ts';
 
 export type Lane = 'chat' | 'downloads';
 
 /** Writes work down before it is done, so a restart finds it. Call inside the transaction that caused it. */
-export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean } = {}): void {
+export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean } = {}): number {
   const lane = options.lane ?? 'chat';
   const body = JSON.stringify(payload);
   // Edits draw the current state when they run, so one waiting edit covers any number of changes.
-  if (options.once && ctx.store.get("SELECT 1 FROM jobs WHERE kind=? AND payload=? AND status='pending'", kind, body)) return;
-  ctx.store.run("INSERT INTO jobs(lane,kind,payload,status) VALUES(?,?,?,'pending')", lane, kind, body);
+  if (options.once) {
+    const waiting = ctx.store.get<{ id: number }>("SELECT id FROM jobs WHERE kind=? AND payload=? AND status='pending'", kind, body);
+    if (waiting) return waiting.id;
+  }
+  const { id } = ctx.store.run("INSERT INTO jobs(lane,kind,payload,status) VALUES(?,?,?,'pending')", lane, kind, body);
   queueMicrotask(() => ctx.signal.emit('job'));
+  return id;
+}
+
+/** One run of a queued job. */
+export interface Work {
+  id: number;
+  /** False once the bot or its owner changed after the run began: what it holds belongs to the old chat. */
+  current(): boolean;
+  /**
+   * Writes what the job achieved and that it is finished, together, so a process that dies in
+   * between does not do it again. A run that is no longer current writes nothing: its job, if the
+   * handover kept it, runs again for the new chat.
+   */
+  done(effects?: () => void): void;
 }
 
 interface Job {
@@ -22,13 +40,20 @@ interface Job {
   not_before: number;
 }
 
-export type Handlers = Record<string, (payload: never) => Promise<void>>;
+export type Handlers = Record<string, (payload: never, work: Work) => Promise<void>>;
+
+/** Worth another try: the network, Telegram's own trouble, or a token that may yet be replaced. */
+export const retryable = (error: unknown): boolean =>
+  error instanceof NetworkError || (error instanceof TelegramError && (error.code === 429 || error.code >= 500 || error.code === 401));
+
+/** Told of a job that will never be tried again. */
+export type Failed = (kind: string, payload: never, reason: string) => void;
 
 /**
  * Runs one lane in order. A job that was being sent when the process stopped runs again:
  * Telegram offers no way to ask whether it arrived, so that one message can appear twice.
  */
-export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () => boolean): { stop(): Promise<void> } {
+export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () => boolean, failed: Failed): { stop(): Promise<void> } {
   ctx.store.run("UPDATE jobs SET status='pending' WHERE lane=? AND status='sending'", lane);
   let stopped = false;
   let wake: (() => void) | undefined;
@@ -50,6 +75,49 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
       wake = done;
     });
 
+  const finish = (id: number): void => void ctx.store.run('DELETE FROM jobs WHERE id=?', id);
+  const putBack = (id: number): void => void ctx.store.run("UPDATE jobs SET status='pending' WHERE id=?", id);
+
+  const run = async (job: Job): Promise<void> => {
+    const begun = generation(ctx.store);
+    const current = (): boolean => generation(ctx.store) === begun;
+    const work: Work = {
+      id: job.id,
+      current,
+      done: (effects) =>
+        ctx.store.tx(() => {
+          if (!current()) return;
+          effects?.();
+          finish(job.id);
+        }),
+    };
+    try {
+      const handler = handlers[job.kind];
+      if (!handler) throw new Error(`no handler for ${job.kind}`);
+      await handler(JSON.parse(job.payload) as never, work);
+      if (current()) finish(job.id);
+      else putBack(job.id);
+    } catch (error) {
+      if (!current()) return putBack(job.id);
+      const retry = retryable(error);
+      if (retry) {
+        const seconds = error instanceof TelegramError && error.retryAfter ? error.retryAfter : Math.min(2 ** job.attempts, 60);
+        ctx.store.run(
+          "UPDATE jobs SET status='pending', attempts=attempts+1, not_before=?, error=? WHERE id=?",
+          ctx.now() + seconds * 1000,
+          errorText(error),
+          job.id,
+        );
+      } else {
+        ctx.store.tx(() => {
+          const marked = ctx.store.run("UPDATE jobs SET status='failed', error=? WHERE id=?", errorText(error), job.id);
+          if (marked.changes) failed(job.kind, JSON.parse(job.payload) as never, errorText(error));
+        });
+      }
+      ctx.log(`${job.kind} ${retry ? 'will be tried again' : 'failed'}: ${errorText(error)}`);
+    }
+  };
+
   const loop = (async () => {
     while (!stopped) {
       again = false;
@@ -65,26 +133,8 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
         continue;
       }
       ctx.store.run("UPDATE jobs SET status='sending' WHERE id=?", job.id);
-      try {
-        const handler = handlers[job.kind];
-        if (!handler) throw new Error(`no handler for ${job.kind}`);
-        await handler(JSON.parse(job.payload) as never);
-        ctx.store.run('DELETE FROM jobs WHERE id=?', job.id);
-      } catch (error) {
-        const retry = error instanceof NetworkError || (error instanceof TelegramError && (error.code === 429 || error.code >= 500 || error.code === 401));
-        if (retry) {
-          const seconds = error instanceof TelegramError && error.retryAfter ? error.retryAfter : Math.min(2 ** job.attempts, 60);
-          ctx.store.run(
-            "UPDATE jobs SET status='pending', attempts=attempts+1, not_before=?, error=? WHERE id=?",
-            ctx.now() + seconds * 1000,
-            errorText(error),
-            job.id,
-          );
-        } else {
-          ctx.store.run("UPDATE jobs SET status='failed', error=? WHERE id=?", errorText(error), job.id);
-        }
-        ctx.log(`${job.kind} ${retry ? 'will be tried again' : 'failed'}: ${errorText(error)}`);
-      }
+      await run(job);
+      ctx.signal.emit('settled');
     }
   })();
 

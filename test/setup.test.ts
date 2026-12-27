@@ -1,7 +1,7 @@
 /* Intent: setup takes a new person's bot token without showing it, and makes them its owner only after they send the code from this computer. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -54,7 +54,7 @@ test('setup walks a new person from their token to owning the bot, without showi
   store.close();
 });
 
-test('a token typed in a terminal is not echoed', async () => {
+test('a token typed in a terminal is not echoed, and the up arrow does not bring it back', async () => {
   const input = Object.assign(new PassThrough(), { isTTY: true });
   let screen = '';
   const prompt = new Prompt(
@@ -70,6 +70,29 @@ test('a token typed in a terminal is not echoed', async () => {
   // As a terminal delivers it: the characters, then Return.
   input.write(`${TOKEN}\r`);
   assert.equal(await typed, TOKEN);
+  const next = prompt.ask('Theme:');
+  input.write('\x1b[A\r');
+  assert.equal(await next, '');
   prompt.close();
   assert.ok(!screen.includes(TOKEN.split(':')[1]), screen);
+});
+
+/* Intent, from the review: a build that is not on npm never installs whatever holds its name there. */
+test('update refuses on an unpublished build and runs no installer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-update-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Stands where npm would be found, so that a missing guard installs nothing.
+  const ran = join(dir, 'ran');
+  writeFileSync(join(dir, 'npm'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', 'update'], {
+    env: { ...process.env, NUDGEDECK_HOME: dir, PATH: `${dir}:/usr/bin:/bin` },
+  });
+  let screen = '';
+  child.stdout.on('data', (chunk) => (screen += chunk));
+  child.stderr.on('data', (chunk) => (screen += chunk));
+  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+
+  assert.equal(code, 1, screen);
+  assert.match(screen, /not published to npm yet/);
+  assert.equal(existsSync(ran), false);
 });

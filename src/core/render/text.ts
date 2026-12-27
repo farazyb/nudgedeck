@@ -65,7 +65,7 @@ function questionText(question: Question, number: number): string {
     lines.push(`${key} · ${label}${tags ? ` (${tags})` : ''}`);
     if (option.description) lines.push(`   ${option.description}`);
   }
-  if (question.default?.length) {
+  if (!question.required && question.default?.length) {
     const chosen = question.default.map((v) => question.options?.find((o) => o.value === v)?.label ?? v).join(', ');
     lines.push(`If you leave this: ${chosen}`);
   }

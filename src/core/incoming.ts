@@ -1,4 +1,3 @@
-/* What an owner's message carries: files to save and everything else put into words. */
 import { mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { Message, TgFile } from './telegram.ts';
@@ -11,6 +10,8 @@ export interface Attachment {
   message: number;
   name: string;
   size?: number;
+  /** The words of the message that carried it. */
+  words: string;
 }
 
 const EXTENSION: Record<string, string> = {
@@ -32,6 +33,7 @@ export function attachment(message: Message): Attachment | undefined {
     message: message.message_id,
     name: file.file_name ?? `${kind}-${message.message_id}${EXTENSION[file.mime_type ?? ''] ?? fallback}`,
     size: file.file_size,
+    words: words(message),
   });
   // An animation also arrives as a document; it is one file.
   if (message.animation) return named(message.animation, 'animation', '.mp4');
@@ -78,17 +80,22 @@ export function megabytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** A sender names their file; only its last part is kept, so it cannot land outside the folder. */
-export function safeName(name: string): string {
-  let out = name
+/** The name a sender gave, without any folder or control characters. A dot file keeps its dot. */
+export function fileName(name: string): string {
+  const out = name
     .replace(/[\u0000-\u001f\u007f]/g, '')
     .split(/[/\\]/)
     .pop()!
-    .replace(/^\.+/, '')
     .trim();
+  return out && out !== '.' && out !== '..' ? out : 'file';
+}
+
+/** That name, short enough for any disk. */
+export function safeName(name: string): string {
+  let out = fileName(name);
   const ext = extname(out).slice(0, 20);
   while (Buffer.byteLength(out) > 180) out = out.slice(0, out.length - ext.length - 1) + ext;
-  return out || 'file';
+  return out;
 }
 
 /** A folder per message, so two files of one name stay apart and keep their names. */

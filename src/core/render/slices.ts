@@ -1,5 +1,3 @@
-/* Where a tall drawing is cut into pictures. Never through a line of text. */
-
 /** A range nothing may be cut through: a line of text, an image, a table row. */
 export type Atom = [top: number, bottom: number];
 

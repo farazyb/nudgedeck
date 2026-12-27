@@ -1,14 +1,16 @@
-/* Every update from Telegram. Anyone but the owner is dropped here, before anything else looks at it. */
+/* Anyone but the owner is dropped here, before anything else looks at an update. */
 import { confirmAction, cancelReview, pickOption, pressAction, writeAnswer } from './cards.ts';
-import { changed, loadCard, type Context, type LoadedCard } from './context.ts';
+import { changed, loadCard, view, type Context, type LoadedCard } from './context.ts';
 import { emptyDraft } from './draft.ts';
+import type { OwnerEvent } from './extension.ts';
+import { cut } from './layout.ts';
 import type { FileRef, Origin } from './model.ts';
-import { attachment, megabytes, RECEIVE_LIMIT, safeName, targetPath, words, type Attachment } from './incoming.ts';
+import { attachment, fileName, megabytes, RECEIVE_LIMIT, targetPath, words, type Attachment } from './incoming.ts';
 import { owner, pairingState, tryPairing, type Owner } from './owner.ts';
-import { enqueue, type Handlers } from './queue.ts';
+import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
-import { NetworkError, TelegramError, type CallbackQuery, type Message, type TgFile, type Update } from './telegram.ts';
+import { NetworkError, type CallbackQuery, type Message, type TgFile, type Update } from './telegram.ts';
 
 /** What bridges and hooks add to the chat. */
 export interface Listeners {
@@ -20,7 +22,8 @@ export interface Listeners {
   describe(): { name: string; description: string }[];
 }
 
-export function emit(ctx: Context, source: string, payload: object): void {
+/** The payload is stored as it is now, so later changes to the card do not rewrite what happened. */
+export function emit(ctx: Context, source: string, payload: OwnerEvent): void {
   ctx.store.run('INSERT INTO events(source,payload) VALUES(?,?)', source, JSON.stringify(payload));
   queueMicrotask(() => ctx.signal.emit('event'));
 }
@@ -30,7 +33,7 @@ export const HELP =
   'Tap the buttons under a question, then check your answers and send them. Reply to a question to add words or files to it.';
 
 type Target =
-  | { kind: 'reply'; replyId: number; card: number; to: number }
+  | { kind: 'reply'; replyId: number; card: number; text: string; to: number }
   | { kind: 'write'; card: number; version: number; question: string; text: string; to: number }
   | { kind: 'message'; source: string; text: string; to: number };
 
@@ -39,8 +42,10 @@ interface Download {
   stamp: string;
   files: Attachment[];
   target: Target;
-  done: FileRef[];
 }
+
+/** A file's own words, when the file itself did not get through. */
+const lost = (file: Attachment): string => (file.words ? `About ${fileName(file.name)}, which was not received: ${file.words}` : '');
 
 /** Returns work for after the update is committed, such as stopping a button's spinner. */
 export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void): (() => Promise<void>) | undefined {
@@ -52,6 +57,8 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
     const query = update.callback_query;
     if (!isOwner(query.from, query.message?.chat)) return undefined;
     const toast = press(ctx, query);
+    // Telegram refuses a notice over 200 characters.
+    if (toast.text) toast.text = cut(toast.text, 200);
     return async () => {
       await ctx.telegram.call('answerCallbackQuery', { callback_query_id: query.id, ...toast }).catch((error) => ctx.log(errorText(error)));
     };
@@ -70,7 +77,8 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
   if (!isOwner(message.from, message.chat)) {
     if (pairingState(ctx.store, ctx.now()).state !== 'waiting') return undefined;
     const paired = tryPairing(ctx.store, message, ctx.now());
-    return paired ? () => welcome(ctx, listeners, paired, who) : undefined;
+    if (paired) welcome(ctx, paired, who);
+    return undefined;
   }
   if (message.media_group_id) {
     ctx.store.run(
@@ -87,34 +95,37 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
   return undefined;
 }
 
-async function welcome(ctx: Context, listeners: Listeners, who: Owner, previous: Owner | undefined): Promise<void> {
-  if (previous && previous.chatId !== who.chatId) {
-    await ctx.telegram.call('deleteMyCommands', { scope: { type: 'chat', chat_id: previous.chatId } }).catch(() => {});
-  }
-  if (previous?.chatId !== who.chatId) resendOpen(ctx);
-  await registerCommands(ctx, listeners, who).catch((error) => ctx.log(errorText(error)));
+/** Queued in the transaction that made them the owner, so a restart cannot lose any of it. */
+function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
+  const moved = previous?.chatId !== who.chatId;
   say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`);
-}
-
-/** A new owner has seen none of the open questions, so each is drawn and sent again. */
-function resendOpen(ctx: Context): void {
-  ctx.store.tx(() => {
-    for (const card of ctx.store.all<{ id: number; version: number }>("SELECT id, version FROM cards WHERE status='open' ORDER BY id")) {
-      const sent = ctx.store.get('SELECT 1 FROM messages WHERE card_id=? AND version=?', card.id, card.version);
-      // A card never sent still has its job waiting.
-      if (!sent) continue;
-      ctx.store.run('UPDATE cards SET layout=NULL, draft=? WHERE id=?', JSON.stringify(emptyDraft()), card.id);
-      enqueue(ctx, 'card', { id: card.id, version: card.version });
-    }
-  });
+  if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId });
+  enqueue(ctx, 'commands', {});
+  if (!moved) return;
+  // A new owner has seen none of the open questions, so each is drawn and sent again, unpicked.
+  for (const card of ctx.store.all<{ id: number; version: number }>("SELECT id, version FROM cards WHERE status='open' ORDER BY id")) {
+    ctx.store.run('UPDATE cards SET layout=NULL, draft=? WHERE id=?', JSON.stringify(emptyDraft()), card.id);
+    enqueue(ctx, 'card', { id: card.id, version: card.version });
+  }
 }
 
 /** Commands are listed for the owner's chat only, so others learn nothing from the bot's menu. */
-export async function registerCommands(ctx: Context, listeners: Listeners, who: Owner): Promise<void> {
-  await ctx.telegram.call('setMyCommands', {
-    scope: { type: 'chat', chat_id: who.chatId },
-    commands: [{ command: 'help', description: 'What this bot does' }, ...listeners.describe().map((c) => ({ command: c.name, description: c.description }))],
-  });
+export function commandList(ctx: Context, listeners: Listeners): Handlers {
+  async function commands({ remove }: { remove?: number }): Promise<void> {
+    if (remove !== undefined) {
+      await ctx.telegram.call('deleteMyCommands', { scope: { type: 'chat', chat_id: remove } }).catch((error) => {
+        if (retryable(error)) throw error;
+      });
+      return;
+    }
+    const who = owner(ctx.store);
+    if (!who) return;
+    await ctx.telegram.call('setMyCommands', {
+      scope: { type: 'chat', chat_id: who.chatId },
+      commands: [{ command: 'help', description: 'What this bot does' }, ...listeners.describe().map((c) => ({ command: c.name, description: c.description }))],
+    });
+  }
+  return { commands } as unknown as Handlers;
 }
 
 const OUT_OF_DATE = { text: 'These buttons are out of date. Use the newest message.', show_alert: true };
@@ -158,12 +169,13 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
 }
 
 function emitAnswer(ctx: Context, card: LoadedCard): void {
-  if (card.source !== 'mcp') emit(ctx, card.source, { kind: 'answer', card: card.id });
+  if (card.source !== 'mcp') emit(ctx, card.source, { kind: 'answer', card: view(ctx, loadCard(ctx, card.id)!) });
 }
 
 interface MessageRow {
   role: string;
   card_id: number | null;
+  version: number | null;
   data: string;
   origin: string | null;
 }
@@ -171,16 +183,22 @@ interface MessageRow {
 /** One message, or the messages of one album, from the owner. */
 export function take(ctx: Context, listeners: Listeners, messages: Message[]): void {
   const first = messages.find((m) => m.reply_to_message) ?? messages[0];
-  const text = messages.map(words).filter(Boolean).join('\n');
   const all = messages.flatMap((m) => attachment(m) ?? []);
   const tooBig = all.filter((f) => (f.size ?? 0) > RECEIVE_LIMIT);
   const files = all.filter((f) => !tooBig.includes(f));
+  // The words that are not a file's caption; each caption travels with its file.
+  const text = messages
+    .filter((m) => !attachment(m))
+    .map(words)
+    .concat(tooBig.map(lost))
+    .filter(Boolean)
+    .join('\n');
   const at = first.message_id;
   const stamp = ctx.now().toString(36);
 
   ctx.store.tx(() => {
     for (const file of tooBig) {
-      say(ctx, `${safeName(file.name)} is ${megabytes(file.size!)}. A Telegram bot can receive up to 20 MB, so it was not passed on. It is still in this chat.`, {
+      say(ctx, `${fileName(file.name)} is ${megabytes(file.size!)}. A Telegram bot can receive up to 20 MB, so it was not passed on. It is still in this chat.`, {
         replyTo: at,
       });
     }
@@ -191,21 +209,26 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
 
     const repliedTo = first.reply_to_message
       ? ctx.store.get<MessageRow>(
-          'SELECT role, card_id, data, origin FROM messages WHERE chat_id=? AND message_id=?',
+          'SELECT role, card_id, version, data, origin FROM messages WHERE chat_id=? AND message_id=?',
           first.chat.id,
           first.reply_to_message.message_id,
         )
       : undefined;
     const card = repliedTo?.card_id ? loadCard(ctx, repliedTo.card_id) : undefined;
 
-    if (card && repliedTo!.role === 'prompt' && card.status === 'open') {
+    if (card && repliedTo!.role === 'prompt') {
+      // A prompt belongs to the version it asked about; words written to it never reach another.
+      if (card.status !== 'open' || card.version !== repliedTo!.version) {
+        say(ctx, CLOSED_PROMPT, { replyTo: at });
+        return;
+      }
       const question = (JSON.parse(repliedTo!.data) as { question: string }).question;
-      finish(ctx, listeners, { stamp, files, done: [], target: { kind: 'write', card: card.id, version: card.version, question, text, to: at } });
+      finish(ctx, listeners, { stamp, files, target: { kind: 'write', card: card.id, version: card.version, question, text, to: at } });
       return;
     }
     if (card) {
       const { id: replyId } = ctx.store.run('INSERT INTO replies(card_id,text,files,pending,at) VALUES(?,?,?,1,?)', card.id, text, '[]', ctx.now());
-      finish(ctx, listeners, { stamp, files, done: [], target: { kind: 'reply', replyId, card: card.id, to: at } });
+      finish(ctx, listeners, { stamp, files, target: { kind: 'reply', replyId, card: card.id, text, to: at } });
       return;
     }
     if (repliedTo?.origin) {
@@ -213,7 +236,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
       say(ctx, `${origin.tool} cannot be reached from here; it only reads answers to its questions. Nothing was passed on.`, { replyTo: at });
       return;
     }
-    const command = text.match(/^\/([a-z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
+    const command = (first.text ?? '').match(/^\/([a-z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
     if (command && !files.length) {
       const name = command[1].toLowerCase();
       const handler = listeners.command(name);
@@ -226,7 +249,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
       say(ctx, 'No connected tool takes new messages, so this was not passed on. To answer a question, tap its buttons or reply to it.', { replyTo: at });
       return;
     }
-    finish(ctx, listeners, { stamp, files, done: [], target: { kind: 'message', source: takers[0], text, to: at } });
+    finish(ctx, listeners, { stamp, files, target: { kind: 'message', source: takers[0], text, to: at } });
   });
 }
 
@@ -234,61 +257,83 @@ function enqueueCommand(ctx: Context, name: string, argument: string, to: number
   enqueue(ctx, 'command', { name, argument, to }, { lane: 'downloads' });
 }
 
-/** Downloads first when there are files; the words are applied once every file is saved. */
+const CLOSED_PROMPT = 'That question no longer takes answers, so your words were not added.';
+
+/** Downloads first when there are files; the words are applied once every file is settled. */
 function finish(ctx: Context, listeners: Listeners, download: Download): void {
   if (download.files.length) enqueue(ctx, 'download', download, { lane: 'downloads' });
-  else apply(ctx, listeners, download.target, download.done);
+  else apply(ctx, listeners, download.target, [], []);
 }
 
-function apply(ctx: Context, listeners: Listeners, target: Target, files: FileRef[]): void {
+/** `saved` are the files that arrived and `missed` the captions of those that did not. */
+function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRef[], missed: string[]): void {
+  const plain = target.text;
+  const text = [plain, ...saved.map((f) => f.caption), ...missed].filter(Boolean).join('\n');
   if (target.kind === 'message') {
-    emit(ctx, target.source, { kind: 'message', text: target.text, files });
+    if (text || saved.length) emit(ctx, target.source, { kind: 'message', text, files: saved });
     return;
   }
   const card = loadCard(ctx, target.card);
   if (!card) return;
   if (target.kind === 'write') {
+    // Nothing that was meant as the answer arrived, so the earlier one stands.
+    if (!plain && !saved.length) return;
     if (card.status !== 'open' || card.version !== target.version) {
-      say(ctx, 'That question no longer takes answers, so your words were not added.', { replyTo: target.to });
+      say(ctx, CLOSED_PROMPT, { replyTo: target.to });
       return;
     }
-    writeAnswer(ctx, card, target.question, target.text, files);
+    writeAnswer(ctx, card, target.question, text, saved);
     return;
   }
-  ctx.store.run('UPDATE replies SET files=?, pending=0 WHERE id=?', JSON.stringify(files), target.replyId);
+  if (!text && !saved.length) {
+    ctx.store.run('DELETE FROM replies WHERE id=?', target.replyId);
+    return;
+  }
+  ctx.store.run('UPDATE replies SET text=?, files=?, pending=0 WHERE id=?', text, JSON.stringify(saved), target.replyId);
   changed(ctx, card.id);
-  if (card.source !== 'mcp' && listeners.hears(card.source)) emit(ctx, card.source, { kind: 'reply', card: card.id, reply: target.replyId });
-  else {
-    say(ctx, `Kept for ${card.data.origin.tool}. It sees this when it next checks question ${card.id}.`, { replyTo: target.to });
+  if (card.source !== 'mcp' && listeners.hears(card.source)) {
+    const now = view(ctx, card);
+    emit(ctx, card.source, { kind: 'reply', card: now, reply: now.replies.find((r) => r.id === target.replyId)! });
+  } else {
+    say(ctx, `Kept for ${card.data.origin.tool}. It sees this when it next checks question ${card.id}.`, {
+      replyTo: target.to,
+      card: { id: card.id, version: card.version },
+    });
   }
 }
 
 export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
-  async function download(job: Download): Promise<void> {
+  async function download(job: Download, work: Work): Promise<void> {
+    const saved: FileRef[] = [];
+    const missed: Attachment[] = [];
     // Said only once every file is settled, so a retry does not say it twice.
-    const failed: string[] = [];
+    const why: string[] = [];
     for (const file of job.files) {
-      const name = safeName(file.name);
-      const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
+      if (!work.current()) return;
+      const name = fileName(file.name);
       try {
+        const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
         const info = await ctx.telegram.call<TgFile & { file_path: string }>('getFile', { file_id: file.fileId });
-        const saved = await ctx.telegram.download(info.file_path, target);
-        if (file.size !== undefined && saved.size !== file.size) throw new NetworkError('the file arrived incomplete');
-        job.done.push({ name, path: target, ...saved });
+        const got = await ctx.telegram.download(info.file_path, target);
+        if (file.size !== undefined && got.size !== file.size) throw new NetworkError('the file arrived incomplete');
+        saved.push({ name, path: target, ...got, ...(file.words ? { caption: file.words } : {}) });
       } catch (error) {
-        if (!(error instanceof TelegramError) || error.code === 429 || error.code >= 500) throw error;
-        failed.push(`${name} could not be received and was not passed on. ${errorText(error)}`);
+        if (retryable(error)) throw error;
+        missed.push(file);
+        why.push(`${name} could not be received and was not passed on. ${errorText(error)}`);
       }
     }
-    ctx.store.tx(() => {
-      for (const text of failed) say(ctx, text, { replyTo: job.target.to });
-      apply(ctx, listeners, job.target, job.done);
+    work.done(() => {
+      for (const text of why) say(ctx, text, { replyTo: job.target.to });
+      apply(ctx, listeners, job.target, saved, missed.map(lost).filter(Boolean));
     });
   }
 
-  async function command({ name, argument, to }: { name: string; argument: string; to: number }): Promise<void> {
+  async function command({ name, argument, to }: { name: string; argument: string; to: number }, work: Work): Promise<void> {
     const answer = await listeners.command(name)?.(argument);
-    if (answer) say(ctx, answer, { replyTo: to });
+    work.done(() => {
+      if (answer) say(ctx, answer, { replyTo: to });
+    });
   }
 
   return { download, command } as unknown as Handlers;

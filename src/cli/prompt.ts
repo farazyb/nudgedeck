@@ -16,7 +16,8 @@ export class Prompt {
         done();
       },
     });
-    this.rl = createInterface({ input, output: screen, terminal: input.isTTY === true });
+    // No history: the up arrow would bring back a token typed unseen, and show it.
+    this.rl = createInterface({ input, output: screen, terminal: input.isTTY === true, historySize: 0 });
     this.lines = this.rl[Symbol.asyncIterator]();
   }
 

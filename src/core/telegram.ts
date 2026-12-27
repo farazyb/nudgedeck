@@ -109,6 +109,8 @@ export class Telegram {
   }
 
   async call<T>(method: string, params: Record<string, unknown> = {}, uploads: Record<string, Upload> = {}, signal?: AbortSignal): Promise<T> {
+    // Read before anything is awaited, so the token is the one in place when the caller decided to send.
+    const url = `${this.base}/bot${this.token}/${method}`;
     let body: FormData | string;
     const headers: Record<string, string> = {};
     if (Object.keys(uploads).length === 0) {
@@ -125,7 +127,7 @@ export class Telegram {
         body.set(key, blob, upload.name);
       }
     }
-    const answer = await this.fetch(`${this.base}/bot${this.token}/${method}`, { method: 'POST', headers, body, signal });
+    const answer = await this.fetch(url, { method: 'POST', headers, body, signal });
     let json: { ok: boolean; result?: T; description?: string; error_code?: number; parameters?: { retry_after?: number } };
     try {
       json = (await answer.json()) as typeof json;
@@ -150,11 +152,18 @@ export class Telegram {
     const answer = await this.fetch(`${this.base}/file/bot${this.token}/${filePath}`, {});
     if (!answer.ok || !answer.body) throw new TelegramError(answer.status, `the file could not be downloaded (HTTP ${answer.status})`);
     const source = Readable.fromWeb(answer.body as never);
+    // Only a broken connection is worth another try; a full or unwritable disk is not.
+    let broke = false;
+    source.once('error', () => (broke = true));
+    const sink = createWriteStream(target, { mode: 0o600 });
+    let disk: Error | undefined;
+    sink.once('error', (error) => (disk = error));
     try {
-      await pipeline(source, measure, createWriteStream(target, { mode: 0o600 }));
-    } catch {
-      await rm(target, { force: true });
-      throw new NetworkError('the download broke off');
+      await pipeline(source, measure, sink);
+    } catch (error) {
+      await rm(target, { force: true }).catch(() => {});
+      if (broke && !disk) throw new NetworkError('the download broke off');
+      throw disk ?? error;
     }
     return { size, sha256: hash.digest('hex') };
   }
