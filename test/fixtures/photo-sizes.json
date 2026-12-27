@@ -1,0 +1,40 @@
+{
+  "note": "Recorded from the Bot API: the sizes Telegram lists for one 1080x1350 picture sent in a rich message. Ids are replaced.",
+  "photo": [
+    {
+      "file_id": "photo-1-0",
+      "file_unique_id": "u1-0",
+      "file_size": 1421,
+      "width": 72,
+      "height": 90
+    },
+    {
+      "file_id": "photo-1-1",
+      "file_unique_id": "u1-1",
+      "file_size": 19417,
+      "width": 256,
+      "height": 320
+    },
+    {
+      "file_id": "photo-1-2",
+      "file_unique_id": "u1-2",
+      "file_size": 64862,
+      "width": 640,
+      "height": 800
+    },
+    {
+      "file_id": "photo-1-3",
+      "file_unique_id": "u1-3",
+      "file_size": 119587,
+      "width": 1080,
+      "height": 1350
+    },
+    {
+      "file_id": "photo-1-4",
+      "file_unique_id": "u1-4",
+      "file_size": 121638,
+      "width": 1024,
+      "height": 1280
+    }
+  ]
+}

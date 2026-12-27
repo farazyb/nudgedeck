@@ -1,0 +1,36 @@
+{
+  "note": "Recorded from the Bot API: a press on a button inside a rich message. Names and ids are replaced; the message blocks are left out.",
+  "update": {
+    "update_id": 5001,
+    "callback_query": {
+      "id": "1",
+      "from": {
+        "id": 1000001,
+        "is_bot": false,
+        "first_name": "Sam",
+        "language_code": "en"
+      },
+      "message": {
+        "message_id": 2,
+        "from": {
+          "id": 7204315566,
+          "is_bot": true,
+          "first_name": "NudgeDeck",
+          "username": "sams_nudge_bot"
+        },
+        "chat": {
+          "id": 1000001,
+          "first_name": "Sam",
+          "type": "private"
+        },
+        "date": 1798400000,
+        "edit_date": 1798400000,
+        "rich_message": {
+          "blocks": []
+        }
+      },
+      "chat_instance": "1",
+      "data": "a:1:1:0"
+    }
+  }
+}

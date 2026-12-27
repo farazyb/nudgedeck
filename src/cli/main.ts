@@ -1,0 +1,146 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { disconnect } from '../core/account.ts';
+import { Home } from '../core/config.ts';
+import { owner } from '../core/owner.ts';
+import { defaultHome } from '../core/paths.ts';
+import { errorText } from '../core/redact.ts';
+import { Store } from '../core/store.ts';
+import { runStdio } from '../mcp/stdio.ts';
+import { installAutostart, removeAutostart } from './autostart.ts';
+import { Prompt } from './prompt.ts';
+import { serviceStatus, startService, VERSION } from './service.ts';
+import { askToken, BOTFATHER, chooseBrowser, connectBot, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
+
+const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, through your own Telegram bot.
+
+  nudgedeck setup          set up your bot, the look and your tools
+  nudgedeck start          run the service
+  nudgedeck mcp            the MCP server your tools start (stdio)
+  nudgedeck status         what is set up and running
+  nudgedeck connect        how to connect your tools
+  nudgedeck theme <light|dark>
+  nudgedeck autostart <on|off>
+  nudgedeck replace-token  use a new bot token
+  nudgedeck move-owner     move the bot to another Telegram account
+  nudgedeck disconnect     forget the bot and its owner
+  nudgedeck update         install the newest version`;
+
+function launchAtLogin(): void {
+  installAutostart({ node: process.execPath, main: realpathSync(fileURLToPath(import.meta.url)), home: process.env.NUDGEDECK_HOME });
+}
+
+async function setup(prompt: Prompt, home: Home): Promise<void> {
+  prompt.say(`NudgeDeck ${VERSION}\n`);
+  const bot = await currentBot(home);
+  const store = new Store(home.database);
+  const known = owner(store);
+  store.close();
+  if (bot && known && (await prompt.yes(`Keep the bot ${bot.username ? `@${bot.username} ` : ''}owned by ${known.name}?`, true))) {
+    prompt.say();
+  } else {
+    prompt.say(PRIVACY);
+    prompt.say();
+    prompt.say(BOTFATHER);
+    prompt.say();
+    const next = await askToken(prompt, home);
+    if (!(await connectBot(prompt, home, next.token, next.bot))) return prompt.say('Setup stopped. Run "nudgedeck setup" to finish it.');
+  }
+  prompt.say();
+  const theme = (await prompt.ask(`Draw cards light or dark? [${home.config().theme}]`)).toLowerCase();
+  if (theme === 'light' || theme === 'dark') home.saveConfig({ theme });
+  await chooseBrowser(prompt, home);
+  prompt.say();
+  prompt.say(connectHelp(home));
+  prompt.say();
+  if (await prompt.yes('Start NudgeDeck automatically when you log in?', true)) {
+    try {
+      launchAtLogin();
+      prompt.say('NudgeDeck is running and starts at login.');
+      return;
+    } catch (error) {
+      prompt.say(`That did not work: ${errorText(error).split('\n')[0]}`);
+    }
+  }
+  prompt.say(`Run "nudgedeck start" when you want questions on your phone.`);
+}
+
+async function main(args: string[]): Promise<void> {
+  const [command, argument] = args;
+  if (!command || command === 'help' || command === '--help') return void process.stdout.write(`${HELP}\n`);
+  if (command === '--version') return void process.stdout.write(`${VERSION}\n`);
+  const home = new Home(defaultHome());
+
+  if (command === 'mcp') return runStdio(VERSION, home.config().port, home.keys().install);
+  if (command === 'start') {
+    const service = await startService(home);
+    process.stderr.write(`NudgeDeck ${VERSION} is running on 127.0.0.1:${service.port}.${service.core.ready ? '' : ' Run "nudgedeck setup" to connect your bot.'}\n`);
+    const stop = (): void => void service.close().then(() => process.exit(0));
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    return;
+  }
+  if (command === 'connect') return void process.stdout.write(`${connectHelp(home)}\n`);
+  if (command === 'theme') {
+    if (argument !== 'light' && argument !== 'dark') throw new Error('Say "nudgedeck theme light" or "nudgedeck theme dark".');
+    home.saveConfig({ theme: argument });
+    return void process.stdout.write(`New cards are drawn ${argument}.\n`);
+  }
+  if (command === 'autostart') {
+    if (argument === 'on') launchAtLogin();
+    else if (argument === 'off') removeAutostart();
+    else throw new Error('Say "nudgedeck autostart on" or "nudgedeck autostart off".');
+    return void process.stdout.write(`NudgeDeck ${argument === 'on' ? 'starts' : 'no longer starts'} at login.\n`);
+  }
+  if (command === 'update') {
+    execFileSync('npm', ['install', '-g', 'nudgedeck@latest'], { stdio: 'inherit' });
+    return void process.stdout.write('Updated. Restart NudgeDeck, or log in again, to run the new version.\n');
+  }
+
+  const prompt = new Prompt();
+  try {
+    if (command === 'setup') return await setup(prompt, home);
+    if (command === 'status') {
+      const running = await serviceStatus(home);
+      const bot = await currentBot(home);
+      const store = new Store(home.database);
+      const known = owner(store);
+      store.close();
+      prompt.say(`Service: ${running ? `running (version ${running.version})` : 'not running'}`);
+      prompt.say(`Bot: ${bot ? `@${bot.username || '(Telegram unreachable)'}` : 'none set up'}`);
+      prompt.say(`Owner: ${known?.name ?? 'none'}`);
+      prompt.say(`Cards: ${home.config().theme}`);
+      return;
+    }
+    if (command === 'replace-token') {
+      const next = await askToken(prompt, home);
+      await connectBot(prompt, home, next.token, next.bot);
+      return;
+    }
+    if (command === 'move-owner') {
+      const bot = await currentBot(home);
+      if (!bot) throw new Error('No bot is set up. Run "nudgedeck setup".');
+      prompt.say('The current owner keeps the bot until the new account sends the code.');
+      await pair(prompt, home, bot);
+      return;
+    }
+    if (command === 'disconnect') {
+      if (!(await prompt.yes('Forget the bot and its owner? Open questions can no longer be answered.', false))) return;
+      const store = new Store(home.database);
+      await disconnect(home, store);
+      store.close();
+      prompt.say('Disconnected. The token is deleted from this computer. Delete the bot in @BotFather if you no longer want it.');
+      return;
+    }
+    throw new Error(`There is no "${command}" command.\n\n${HELP}`);
+  } finally {
+    prompt.close();
+  }
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  process.stderr.write(`${errorText(error)}\n`);
+  process.exitCode = 1;
+});

@@ -1,0 +1,29 @@
+{
+  "note": "Recorded from the Bot API: pressing Start on a link that carries a one-time code. Names, ids and the code are replaced.",
+  "update": {
+    "update_id": 5000,
+    "message": {
+      "message_id": 1,
+      "from": {
+        "id": 1000001,
+        "is_bot": false,
+        "first_name": "Sam",
+        "language_code": "en"
+      },
+      "chat": {
+        "id": 1000001,
+        "first_name": "Sam",
+        "type": "private"
+      },
+      "date": 1798400000,
+      "text": "/start ABCD-EFGH",
+      "entities": [
+        {
+          "offset": 0,
+          "length": 6,
+          "type": "bot_command"
+        }
+      ]
+    }
+  }
+}
