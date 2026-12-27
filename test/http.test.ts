@@ -48,6 +48,7 @@ test('a malformed target and an oversized body are refused, and the service goes
   assert.equal(await post(port, '//[', good), 404);
   const large = 'x'.repeat(5 * 1024 * 1024);
   assert.equal(await post(port, '/mcp', good, large), 413);
-  assert.equal(await post(port, '/api/tell', good, large), 400);
+  // A request that would be accepted but for its size.
+  assert.equal(await post(port, '/api/tell', good, JSON.stringify({ input: { message: 'Hello', project: 'recipe-box' }, padding: large })), 400);
   assert.equal(await post(port, '/mcp', good), 200);
 });

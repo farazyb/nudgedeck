@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { PNG } from 'pngjs';
-import type { Browser, Page } from 'puppeteer-core';
+import puppeteer, { type Browser, type Page } from 'puppeteer-core';
 import { Home } from '../src/core/config.ts';
 import type { Block } from '../src/core/layout.ts';
 import type { CardSpec } from '../src/core/model.ts';
@@ -29,8 +29,8 @@ after(async () => {
 
 const origin = { tool: 'claude-code', project: 'recipe-box' };
 
-async function open(spec: CardSpec) {
-  const page = await browser.newPage();
+async function open(spec: CardSpec, on = browser) {
+  const page = await on.newPage();
   const geometry = await load(page, spec, 'light');
   return { page, geometry };
 }
@@ -77,6 +77,9 @@ test('card content reaches no network and no file', async (t) => {
   writeFileSync(secret, solid(255, 0, 255));
   const file = pathToFileURL(secret).href;
   const box = 'width:100px;height:100px';
+  // Chrome also keeps pages from calling this computer. Without that, only our own defences stand between the card and the server.
+  const bare = await puppeteer.launch({ executablePath: installedBrowsers()[0], pipe: true, args: ['--disable-features=LocalNetworkAccessChecks'] });
+  t.after(() => bare.close());
 
   const { page } = await open({
     origin,
@@ -87,7 +90,7 @@ test('card content reaches no network and no file', async (t) => {
 <p style="background-image:url(${url}/inline)">Text</p><img src="${url}/img" alt="remote"><img src="${file}" alt="local" onerror="fetch('${url}/onerror')">
 <img srcset="${url}/srcset 1x"><script>fetch('${url}/script')</script><iframe src="${file}"></iframe><object data="${file}"></object><embed src="${url}/embed">
 <svg><image href="${url}/svg"/><use href="${url}/use#a"/></svg><video poster="${url}/poster" src="${url}/video"></video><input type="image" src="${url}/input">`,
-  });
+  }, bare);
   await new Promise((resolve) => setTimeout(resolve, 500));
   const text = await page.evaluate(shownText);
   const leaked = await magentaPixels(page);

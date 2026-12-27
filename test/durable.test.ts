@@ -62,7 +62,8 @@ test('a reply interrupted between keeping it and crossing its job off is kept on
   store.run("UPDATE jobs SET status='sending' WHERE kind='download'");
   await it.restart();
 
-  await it.fake.until(() => it.fake.texts().some((t) => t.startsWith('Kept for')), 'the note that it was kept');
+  // Everything queued has been sent, so a second note would be on the screen by now.
+  await it.fake.until(() => !it.service.core.ctx.store.get('SELECT 1 FROM jobs') && it.fake.texts().some((t) => t.startsWith('Kept for')), 'the queue to empty');
   const heard = await it.call(await it.client(), 'collect', { question_id: asked.question_id, wait_seconds: 0 });
   assert.equal(heard.replies.length, 1);
   assert.equal(it.fake.texts().filter((t) => t.startsWith('Kept for')).length, 1);

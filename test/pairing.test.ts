@@ -61,6 +61,9 @@ test('over Telegram, an expired code and a guessed-out code get no answer at all
   const expired = startPairing(store, clock).code;
   clock += TEN_MINUTES + 1000;
   it.fake.send(OWNER, { text: expired });
+  // Read before the next code exists, or it would only count as a wrong guess at that one.
+  await it.fake.until(() => store.meta('offset:7204315566') === '5001', 'the expired code to be read');
+  assert.equal(owner(store), undefined);
   const guessed = startPairing(store, clock).code;
   for (let i = 0; i < 5; i++) it.fake.send(STRANGER, { text: `WRNG-000${i}` });
   it.fake.send(OWNER, { text: guessed });
