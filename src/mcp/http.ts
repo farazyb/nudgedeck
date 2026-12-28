@@ -4,9 +4,9 @@
  */
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { finished } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import type { Extension } from '../core/extension.ts';
-import { BODY_LIMIT, readJson, refuse, reply } from '../core/http.ts';
+import { BODY_LIMIT, readBody, readJson, refuse, reply } from '../core/http.ts';
 import { errorText } from '../core/redact.ts';
 import { operations } from './operations.ts';
 import { INPUTS, type Operation } from './schema.ts';
@@ -27,14 +27,12 @@ export function mcpExtension(version: string): Extension {
       );
       const node = toNodeHandler(handler, { maxRequestBodySize: BODY_LIMIT });
       host.route('/mcp', async (request, response, tool) => {
-        // The adapter refuses a declared size over the limit without reading it; readJson says why it is read first.
-        if (Number(request.headers['content-length']) > BODY_LIMIT) await finished(request.resume());
-        // Set over anything the caller sent under that name.
-        request.headers[TOOL] = tool;
-        const given = request.rawHeaders;
-        for (let i = given.length - 2; i >= 0; i -= 2) if (given[i].toLowerCase() === TOOL) given.splice(i, 2);
-        given.push(TOOL, tool);
-        return node(request, response);
+        // Read here and not by the adapter, which answers as soon as a body passes its limit: see readBody.
+        const body = await readBody(request);
+        if (!body) return refuse(response, 413, 'The request is too large.');
+        // The tool's name is set over anything the caller sent under that name.
+        const headers = { ...request.headers, [TOOL]: tool };
+        return node(Object.assign(Readable.from([body]), { method: request.method, url: request.url, headers }), response);
       });
 
       for (const operation of Object.keys(INPUTS) as Operation[]) {

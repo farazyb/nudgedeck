@@ -9,7 +9,12 @@ import { errorText, type Log } from './redact.ts';
 
 export const ADDRESS = '127.0.0.1';
 
+/** How long a whole request may take to arrive, in milliseconds. The wait for its answer is not counted. */
+const UPLOAD_MS = 60_000;
+
 export interface HttpOptions {
+  /** Stands in for UPLOAD_MS. */
+  uploadMs?: number;
   port: number;
   socket: string;
   toolOf(key: string): string | undefined;
@@ -55,9 +60,10 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
         else response.end();
       });
   };
+  const uploadMs = options.uploadMs ?? UPLOAD_MS;
+  // A sender that stops halfway, refused or not, would otherwise hold its connection for good.
+  const limits = { requestTimeout: uploadMs, headersTimeout: uploadMs, connectionsCheckingInterval: Math.min(uploadMs, 30_000) };
   const listen = async (server: Server, where: { path: string } | { port: number; host: string }): Promise<Server> => {
-    // A tool may wait several minutes for an answer.
-    server.requestTimeout = 0;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(where, () => {
@@ -70,7 +76,7 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
 
   let port = 0;
   const web = await listen(
-    createServer((request, response) => {
+    createServer(limits, (request, response) => {
       const why = foreign(request, port);
       if (why) return refuse(response, 403, why);
       answer(request, response, false);
@@ -78,7 +84,7 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
     { port: options.port, host: ADDRESS },
   );
   port = (web.address() as { port: number }).port;
-  const own = createServer((request, response) => answer(request, response, true));
+  const own = createServer(limits, (request, response) => answer(request, response, true));
   try {
     // The caller holds the lock, so a socket already there was left by a process that died.
     rmSync(options.socket, { force: true });
@@ -107,18 +113,25 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
 export const BODY_LIMIT = 4 * 1024 * 1024;
 
 /*
- * A body over the limit is read to its end, and dropped, before it is refused: answering sooner closes
- * the connection while it is still being written to, and macOS then discards the unread answer.
+ * The whole body, or nothing for one over the limit. Such a body is still read to its end, and dropped,
+ * before the caller refuses it: answering sooner closes a connection that is still being written to, and
+ * macOS then discards the unread answer. serve() limits how long a body may take.
  */
-export async function readJson<T>(request: IncomingMessage): Promise<T> {
-  const chunks: Buffer[] = [];
+export async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
+  let chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size <= BODY_LIMIT) chunks.push(chunk as Buffer);
+    if (size > BODY_LIMIT) chunks = [];
+    else chunks.push(chunk as Buffer);
   }
-  if (size > BODY_LIMIT) throw new Error('The request is too large.');
-  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as T;
+  return size > BODY_LIMIT ? undefined : Buffer.concat(chunks);
+}
+
+export async function readJson<T>(request: IncomingMessage): Promise<T> {
+  const body = await readBody(request);
+  if (!body) throw new Error('The request is too large.');
+  return JSON.parse(body.toString('utf8') || '{}') as T;
 }
 
 export function reply(response: ServerResponse, value: unknown): void {

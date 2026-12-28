@@ -8,7 +8,7 @@ const LIST = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', param
 
 function post(port: number, path: string, headers: Record<string, string>, body = LIST): Promise<number> {
   return new Promise((resolve, reject) => {
-    // Its own connection: the service closes the one that carried an oversized body.
+    // Its own connection, so none of these exchanges waits behind another's upload.
     const sent = request({ host: '127.0.0.1', port, path, method: 'POST', agent: false, headers: { 'content-type': 'application/json', ...headers } }, (response) => {
       response.resume();
       resolve(response.statusCode!);
@@ -53,7 +53,7 @@ test('a malformed target and an oversized body are refused, and the service goes
 });
 
 // Answering while a body is still coming closes the connection on it, and macOS then drops the unread answer.
-test('a request too large is refused only once the whole of it has arrived', async () => {
+test('a request too large is refused only once the whole of it has arrived', { timeout: 30_000 }, async () => {
   const it = await world();
   after(() => it.close());
   const { port } = it.service;
@@ -62,9 +62,12 @@ test('a request too large is refused only once the whole of it has arrived', asy
   const body = Buffer.alloc(32 * 1024 * 1024, 'x');
   const held = body.length - 1024 * 1024;
 
-  for (const [path, status] of [['/mcp', 413], ['/api/tell', 400]] as const) {
+  // Without a length the request is sent in chunks, and only reading it shows that it is too large.
+  for (const [path, status, sized] of [['/mcp', 413, true], ['/mcp', 413, false], ['/api/tell', 400, true], ['/api/tell', 400, false]] as const) {
     let answered: number | undefined;
-    const sent = request({ host: '127.0.0.1', port, path, method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': body.length, ...good } });
+    const headers = { 'content-type': 'application/json', ...(sized ? { 'content-length': body.length } : {}), ...good };
+    const sent = request({ host: '127.0.0.1', port, path, method: 'POST', agent: false, headers });
+    after(() => sent.destroy());
     const answer = new Promise<number>((resolve, reject) => {
       sent.on('error', reject);
       sent.on('response', (response) => {
@@ -80,4 +83,27 @@ test('a request too large is refused only once the whole of it has arrived', asy
     sent.end(body.subarray(held));
     assert.equal(await answer, status);
   }
+});
+
+// A sender that stops halfway would otherwise hold its connection for as long as the service runs.
+test('a request that stops arriving is cut off, and a wait for an answer is not', { timeout: 10_000 }, async () => {
+  const it = await world({ uploadMs: 500 });
+  after(() => it.close());
+  const { port } = it.service;
+  const good = { host: `127.0.0.1:${port}`, authorization: `Bearer ${it.home.toolKey('claude-code')}`, accept: 'application/json, text/event-stream' };
+
+  // One too large, which the service is reading, and one refused for its key, which it never reads.
+  for (const headers of [good, { ...good, authorization: 'Bearer wrong' }]) {
+    const sent = request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': 5 * 1024 * 1024, ...headers } });
+    after(() => sent.destroy());
+    sent.on('error', () => {});
+    sent.on('response', (response) => response.resume());
+    const closed = new Promise((resolve) => sent.on('close', resolve));
+    sent.write('x');
+    await closed;
+  }
+
+  const agent = await it.client();
+  const asked = await it.call(agent, 'ask', { title: 'Why?', project: 'recipe-box', wait_seconds: 2 });
+  assert.equal(asked.status, 'waiting');
 });

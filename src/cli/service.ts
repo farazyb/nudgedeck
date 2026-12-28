@@ -20,6 +20,8 @@ export interface ServiceOptions {
   log?: Log;
   extensions?: Extension[];
   pollSeconds?: number;
+  /** How long a request to the local address may take to arrive, in milliseconds. */
+  uploadMs?: number;
   now?: () => number;
 }
 
@@ -51,6 +53,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
       socket: home.socket,
       toolOf: (key) => home.toolOf(key),
       routes: running.routes,
+      uploadMs: options.uploadMs,
       status: () => ({ version: VERSION, pid: process.pid, ready: running.ready, owner: owner(running.ctx.store)?.name }),
       log,
     }).catch((error) => {
