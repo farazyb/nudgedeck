@@ -113,8 +113,8 @@ test('a request that stops arriving is cut off, and a wait for an answer is not'
   for (const [headers, status] of [[good, 408], [{ ...good, authorization: 'Bearer wrong' }, 401]] as const) {
     const cut = await stall(port, headers);
     assert.equal(cut.status, status);
-    // The connection is kept alive, so nothing but the limit on the upload ends it.
-    assert.ok(cut.ms >= UPLOAD_MS, `closed after ${cut.ms} ms`);
+    // Not before the limit, and well before Node's own idle timer, which newer versions also run here, at five seconds or more.
+    assert.ok(cut.ms >= UPLOAD_MS && cut.ms < 4000, `closed after ${cut.ms} ms`);
   }
 
   const agent = await it.client();
