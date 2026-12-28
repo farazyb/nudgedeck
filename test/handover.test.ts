@@ -389,7 +389,6 @@ test('an album cleared by another process before it is read is skipped', async (
   assert.equal(it.fake.texts().at(-1)!.split('\n').at(-1), 'Still running');
 });
 
-// Intent (review finding, under the owner-only rule): a chat id belongs to the bot it was read with.
 test('work claimed just before another process replaces the bot is still sent by the bot that knows its chat', async (t) => {
   const it = await world();
   after(() => it.close());
@@ -418,7 +417,6 @@ test('work claimed just before another process replaces the bot is still sent by
   assert.deepEqual([sent.bot, sent.params.chat_id], [TOKEN.split(':')[0], OWNER.id]);
 });
 
-// Intent (review finding): a file path belongs to the bot that gave it, and an earlier owner's download stops.
 test('a download under way when the bot is replaced is not fetched', async (t) => {
   const it = await world();
   after(() => it.close());
@@ -440,7 +438,6 @@ test('a download under way when the bot is replaced is not fetched', async (t) =
   assert.equal(fetched.some((name) => name.endsWith('a.txt')), false);
 });
 
-// Intent: the user's brief, "nothing is silently lost", and review findings on honest status and private copies.
 test('a file cut off by a disconnect is reported as unconfirmed and its copy is removed', async (t) => {
   const it = await world();
   after(() => it.close());
@@ -466,7 +463,6 @@ test('a file cut off by a disconnect is reported as unconfirmed and its copy is 
   it.home.saveToken(TOKEN);
 });
 
-// Intent (review finding): a wait that runs out says only that nothing is confirmed, with no promise of a retry.
 test('a message still unanswered when the wait ends is called unconfirmed and nothing more', async () => {
   const it = await world();
   after(() => it.close());

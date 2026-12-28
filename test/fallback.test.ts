@@ -92,7 +92,6 @@ test('a part Telegram will not delete loses its buttons and a reply to it still 
   await it.fake.until(() => host.card(card.id)!.replies.length, 'the reply');
 });
 
-// Intent: the approved plan keeps one working set of controls; a part that was taken back is not one.
 test('buttons still showing on a part that was taken back change nothing', async () => {
   const it = await world({
     renderer: {
