@@ -41,6 +41,7 @@ function forgetOwner(store: Store): void {
 }
 
 const DISCONNECTED = 'NudgeDeck was disconnected before this was sent.';
+const UNCONFIRMED = 'NudgeDeck was disconnected while this was being sent, so it may have arrived.';
 
 /** Forgets the bot and its owner. Open questions close, since nobody can answer them. */
 export async function disconnect(home: Home, store: Store): Promise<void> {
@@ -49,12 +50,14 @@ export async function disconnect(home: Home, store: Store): Promise<void> {
   store.tx(() => {
     forgetOwner(store);
     // Kept as failures rather than deleted, so whoever waits on one does not read it as delivered.
-    store.run("UPDATE jobs SET status='failed', error=? WHERE status<>'failed'", DISCONNECTED);
+    // A request already with Telegram may still arrive, so it is not called unsent until it settles.
+    store.run("UPDATE jobs SET status='cancelled', error=? WHERE status='sending'", UNCONFIRMED);
+    store.run("UPDATE jobs SET status='failed', error=? WHERE status='pending'", DISCONNECTED);
     store.setMeta('disconnects', String(disconnects(store) + 1));
     store.run("UPDATE cards SET status='closed', closed_note='NudgeDeck was disconnected before this was answered.' WHERE status='open'");
   });
   home.forgetToken();
-  for (const job of store.all<{ payload: string }>("SELECT payload FROM jobs WHERE kind='files'")) {
+  for (const job of store.all<{ payload: string }>("SELECT payload FROM jobs WHERE kind='files' AND status='failed'")) {
     dropStaged((JSON.parse(job.payload) as { files: FileRef[] }).files);
   }
   if (token && who) {

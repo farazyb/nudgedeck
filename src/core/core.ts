@@ -8,7 +8,7 @@ import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './
 import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
 import { createHash } from 'node:crypto';
-import { owner } from './owner.ts';
+import { owner, disconnects } from './owner.ts';
 import { enqueue, runLane } from './queue.ts';
 import { errorText, stderrLog, type Log } from './redact.ts';
 import { say } from './say.ts';
@@ -164,8 +164,12 @@ export class Core {
           return say(ctx, text, { head, origin, card });
         }),
       sendFiles: async (origin, paths, options) => {
-        connected();
-        return sendFiles(ctx, origin, paths, { caption: options?.caption, card: ref(options?.card) });
+        // Read together, so no disconnect falls between finding the bot set up and counting.
+        const { since, card } = ctx.store.tx(() => {
+          connected();
+          return { since: disconnects(ctx.store), card: ref(options?.card) };
+        });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since });
       },
       delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
       listen: (handler, options) => {
@@ -308,6 +312,8 @@ export class Core {
         }
         store.tx(() => {
           const rows = store.all<{ payload: string; choice: number }>('SELECT payload, choice FROM albums WHERE group_id=? ORDER BY message_id', group.group_id);
+          // A new owner or a disconnect from another process may have cleared the group since it was listed.
+          if (!rows.length) return;
           take(this.ctx, listeners, rows.map((r) => JSON.parse(r.payload) as Message), Math.min(...rows.map((r) => r.choice)));
           store.run('DELETE FROM albums WHERE group_id=?', group.group_id);
         });

@@ -11,6 +11,7 @@ import { AlreadyRunning } from '../src/core/config.ts';
 import type { OwnerEvent } from '../src/core/extension.ts';
 import { owner, startPairing } from '../src/core/owner.ts';
 import { enqueue } from '../src/core/queue.ts';
+import { Store } from '../src/core/store.ts';
 import { OWNER, STRANGER, TOKEN } from './fake-telegram.ts';
 import { plainRenderer, world } from './helpers.ts';
 
@@ -71,7 +72,7 @@ test('disconnecting closes the open question and says so to its asker', async ()
   assert.deepEqual([out.status, out.note], ['closed', 'NudgeDeck was disconnected before this was answered.']);
 });
 
-/* Intent: one process listens to the bot, since Telegram allows one. */
+// Telegram allows only one listener to a bot.
 test('a second service cannot start while one runs, and can once it stops', async () => {
   const it = await world();
   after(() => it.close());
@@ -149,7 +150,6 @@ test('a call waiting for an answer returns when the service stops', async () => 
   assert.ok(Date.now() - began < 5000);
 });
 
-/* Intent: a message that had not gone out when the bot was disconnected reaches no later owner and is never reported as delivered. */
 test('disconnecting while a message and a file are on their way delivers neither later and says so', async (t) => {
   const it = await world();
   after(() => it.close());
@@ -168,7 +168,11 @@ test('disconnecting while a message and a file are on their way delivers neither
   const queued = await host.sendFiles(origin, [report], {});
   const copying = host.sendFiles(origin, [report], {});
   await disconnect(it.home, store);
+  // With Telegram and unanswered: it may still arrive, so it is not yet called unsent.
+  const unanswered = await host.delivery(first, 200);
+  // Released before the check, so a failure here ends the test instead of holding the service open.
   release();
+  assert.deepEqual(unanswered, { state: 'queued' });
 
   assert.deepEqual((await copying).sent, []);
   assert.deepEqual((await copying).refused, [{ path: report, reason: 'NudgeDeck was disconnected' }]);
@@ -230,7 +234,6 @@ test('tool messages under way when the owner moves arrive once, after their ques
   assert.equal(sent[3].params.reply_parameters.message_id, question);
 });
 
-/* Intent: a service that fails to start leaves nothing listening, so the next start works. */
 test('a start that fails after the listeners are up, or between them, leaves neither behind', async () => {
   const it = await world();
   after(() => it.close());
@@ -256,4 +259,125 @@ test('a start that fails after the listeners are up, or between them, leaves nei
   });
   rmSync(it.home.socket, { recursive: true });
   it.service = await startService(it.home, { renderer: plainRenderer, log: () => {} });
+});
+
+test('a send cut off by a stop and then disconnected is not tried again, and may have arrived', async () => {
+  const it = await world();
+  after(() => it.close());
+  const { store } = it.service.core.ctx;
+  // As a process killed during the send leaves it.
+  const { id } = store.run("INSERT INTO jobs(lane,kind,payload,status) VALUES('chat','text',?,'sending')", JSON.stringify({ text: 'Cut off', origin: { tool: 'claude-code' } }));
+  await disconnect(it.home, store);
+  await it.restart();
+  it.home.saveToken(TOKEN);
+  const { code } = startPairing(it.service.core.ctx.store, Date.now());
+  it.fake.send(OWNER, { text: code });
+  await it.fake.until(() => it.fake.texts().some((text) => text.startsWith('You are now the owner')), 'the new pairing');
+
+  assert.deepEqual(await it.service.core.host('mcp').delivery([id], 5000), {
+    state: 'failed',
+    reason: 'NudgeDeck was disconnected while this was being sent, so it may have arrived.',
+  });
+  assert.equal(it.fake.sent('sendMessage').some((c) => c.params.text === 'Cut off'), false);
+});
+
+const OTHER_BOT = '999:AAHotherOtherOtherOtherOtherOther_0x2';
+
+test('a tool’s message and file under way when the bot is replaced reach the new bot’s owner once, in order', async (t) => {
+  const it = await world();
+  after(() => it.close());
+  it.fake.tokens.add(OTHER_BOT);
+  const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-handover-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const report = join(folder, 'report.txt');
+  writeFileSync(report, 'results');
+  // The command that replaces the token has its own connection to the database.
+  const command = new Store(it.home.database);
+  t.after(() => command.close());
+  const host = it.service.core.host('mcp');
+  const origin = { tool: 'claude-code' };
+
+  const release = it.fake.hold('sendMessage');
+  const first = host.tell(origin, 'Under way');
+  await it.fake.until(() => it.fake.sent('sendMessage').length, 'the message to leave');
+  const file = await host.sendFiles(origin, [report], {});
+  replaceToken(it.home, command, OTHER_BOT);
+  release();
+  assert.deepEqual(await host.delivery(first, 5000), { state: 'delivered' });
+  assert.deepEqual(await host.delivery(file.queued, 200), { state: 'queued' });
+  const { code } = startPairing(command, Date.now());
+  it.fake.send(STRANGER, { text: code });
+
+  assert.deepEqual(await host.delivery(file.queued, 10_000), { state: 'delivered' });
+  await it.fake.until(() => it.fake.sent('sendMessage').length === 2, 'the welcome');
+  assert.deepEqual(
+    it.fake.calls.filter((c) => c.method.startsWith('send')).map((c) => [c.method, Number(c.params.chat_id)]),
+    [
+      ['sendMessage', OWNER.id],
+      ['sendMessage', STRANGER.id],
+      ['sendDocument', STRANGER.id],
+    ],
+  );
+});
+
+test('another process cannot slip a change in while work is claimed or a file is admitted', async (t) => {
+  const it = await world();
+  after(() => it.close());
+  const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-handover-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const report = join(folder, 'report.txt');
+  writeFileSync(report, 'results');
+  const other = new Store(it.home.database);
+  t.after(() => other.close());
+  // Refused at once rather than after a wait that would hold up the very step under test.
+  other.db.exec('PRAGMA busy_timeout=0');
+  const attempt = (): string => {
+    try {
+      other.setMeta('outsider', '1');
+      return 'written';
+    } catch {
+      return 'locked';
+    }
+  };
+  const { store } = it.service.core.ctx;
+  const claimed: string[] = [];
+  const counted: string[] = [];
+  const run = store.run.bind(store);
+  const meta = store.meta.bind(store);
+  store.run = (sql, ...args) => {
+    if (sql.startsWith("UPDATE jobs SET status='sending'")) claimed.push(attempt());
+    return run(sql, ...args);
+  };
+  store.meta = (key) => {
+    if (key === 'disconnects') counted.push(attempt());
+    return meta(key);
+  };
+  const host = it.service.core.host('mcp');
+  const file = await host.sendFiles({ tool: 'claude-code' }, [report], {});
+  await host.delivery(file.queued, 5000);
+
+  assert.deepEqual([counted[0], claimed[0]], ['locked', 'locked']);
+});
+
+test('an album cleared by another process before it is read is skipped', async (t) => {
+  const it = await world();
+  after(() => it.close());
+  const other = new Store(it.home.database);
+  t.after(() => other.close());
+  const { store } = it.service.core.ctx;
+  let cleared = false;
+  const all = store.all.bind(store);
+  store.all = <T,>(sql: string, ...args: Parameters<typeof all> extends [string, ...infer R] ? R : never): T[] => {
+    const rows = all<T>(sql, ...args);
+    if (sql.includes('GROUP BY group_id') && rows.length) {
+      other.run('DELETE FROM albums');
+      cleared = true;
+    }
+    return rows;
+  };
+  it.fake.send(OWNER, { media_group_id: 'g1', document: { file_id: it.fake.stored(Buffer.from('a')), file_name: 'a.txt', file_size: 1 } });
+  await it.fake.until(() => cleared, 'the group to be listed');
+  await it.service.core.host('mcp').delivery(it.service.core.host('mcp').tell({ tool: 'claude-code' }, 'Still running'), 5000);
+
+  assert.equal(it.fake.texts().at(-1)!.split('\n').at(-1), 'Still running');
 });

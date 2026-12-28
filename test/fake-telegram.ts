@@ -31,6 +31,8 @@ export class FakeTelegram {
   private readonly files = new Map<string, Buffer>();
   private readonly failures: { method: string; code: number; description: string; after: number }[] = [];
   private readonly held = new Map<string, Promise<void>>();
+  /** The bots this stand-in answers for. */
+  readonly tokens = new Set([TOKEN]);
   private nextMessage = 100;
   private nextUpdate = 5000;
   private nextFile = 1;
@@ -141,7 +143,7 @@ export class FakeTelegram {
     const url = new URL(request.url!, this.url);
     const file = /^\/file\/bot([^/]+)\/(.+)$/.exec(url.pathname);
     if (file) {
-      const bytes = file[1] === TOKEN ? this.files.get(file[2]) : undefined;
+      const bytes = this.tokens.has(file[1]) ? this.files.get(file[2]) : undefined;
       if (!bytes) return void response.writeHead(404).end();
       return void response.writeHead(200).end(bytes);
     }
@@ -149,7 +151,7 @@ export class FakeTelegram {
     const answer = (code: number, body: object): void => {
       response.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     };
-    if (token !== TOKEN) return answer(401, { ok: false, error_code: 401, description: 'Unauthorized' });
+    if (!this.tokens.has(token)) return answer(401, { ok: false, error_code: 401, description: 'Unauthorized' });
     const call: Call = { method, params: {}, files: {} };
     const type = request.headers['content-type'] ?? '';
     const web = new Request(url, { method: 'POST', headers: { 'content-type': type }, body: Readable.toWeb(request) as ReadableStream, duplex: 'half' } as RequestInit);

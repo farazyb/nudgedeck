@@ -176,7 +176,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     for (;;) {
       // Parts sent in a form since refused are taken back first, so the card is never there twice.
       for (const m of cardMessages(ctx, id, version)) {
-        if ((JSON.parse(m.data) as Sent).mode !== layout.mode) await remove(chat, m.message_id, work);
+        if ((JSON.parse(m.data) as Sent).mode !== layout.mode) await remove(chat, m.message_id, work, () => edit(chat, m, card, false, undefined, work));
       }
       if (!work.current()) return;
       try {
@@ -304,14 +304,31 @@ export function deliveryJobs(ctx: Context): Handlers {
       .all<{ message_id: number; version: number }>("SELECT message_id, version FROM messages WHERE card_id=? AND role='review' ORDER BY message_id", id)
       .filter((row) => version === undefined || row.version === version);
 
-  async function remove(chat: number, messageId: number, work: Work): Promise<void> {
+  /**
+   * Forgets a message only once it is deleted or already gone. One Telegram will not delete loses its
+   * buttons through `disarm` and stops counting as part of the card, though a reply to it still reaches it.
+   */
+  async function remove(chat: number, messageId: number, work: Work, disarm: () => Promise<void>): Promise<void> {
     if (!work.current()) return;
     try {
       await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: messageId });
     } catch (error) {
       if (!(error instanceof TelegramError) || error.code !== 400) throw error;
+      if (!/message to delete not found/.test(error.message)) {
+        await disarm();
+        ctx.store.run("UPDATE messages SET role='retired' WHERE chat_id=? AND message_id=?", chat, messageId);
+        return;
+      }
     }
     ctx.store.run('DELETE FROM messages WHERE chat_id=? AND message_id=?', chat, messageId);
+  }
+
+  async function unbutton(chat: number, messageId: number): Promise<void> {
+    try {
+      await ctx.telegram.call('editMessageReplyMarkup', { chat_id: chat, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    } catch (error) {
+      if (!unchanged(error)) throw error;
+    }
   }
 
   /**
@@ -335,7 +352,7 @@ export function deliveryJobs(ctx: Context): Handlers {
       if (!gone) return;
       rows = reviewRows(card.id, card.version);
     }
-    for (const row of rows) await remove(chat, row.message_id, work);
+    for (const row of rows) await remove(chat, row.message_id, work, () => unbutton(chat, row.message_id));
     let to = cardMessages(ctx, card.id, card.version).at(-1)?.message_id;
     for (const [i, text] of pages.entries()) {
       if (!work.current()) return;
@@ -362,7 +379,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     }
     // Once answered, these messages are about to become the record of what was sent.
     if (card.status === 'answered') return;
-    for (const row of reviewRows(id)) await remove(chat, row.message_id, work);
+    for (const row of reviewRows(id)) await remove(chat, row.message_id, work, () => unbutton(chat, row.message_id));
   }
 
   /**

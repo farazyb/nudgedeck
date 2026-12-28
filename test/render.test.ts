@@ -62,7 +62,6 @@ async function magentaPixels(page: Page): Promise<number> {
   return found;
 }
 
-/* Intent: what a tool puts in a question is untrusted, so drawing it reaches no network and no file. */
 test('card content reaches no network and no file', async (t) => {
   const hits: string[] = [];
   const server = createServer((request, response) => (hits.push(request.url!), response.end()));
@@ -107,7 +106,6 @@ test('card content reaches no network and no file', async (t) => {
   assert.match(text, /Picture not shown: local/);
 });
 
-/* Intent: a long question becomes several pictures, and no cut goes through a line of text. */
 test('a long card is cut into pictures between lines, never through one', async () => {
   const paragraphs = Array.from({ length: 30 }, (_, i) => `<p>Step ${i + 1}: the importer reads each saved recipe, checks its photo and writes it to the new store.${i % 3 ? '' : ' It then compares the two copies line by line before anything is removed.'}</p>`);
   const rows = Array.from({ length: 25 }, (_, i) => `<tr><td>Recipe ${i + 1}</td><td>Imported with its photo</td></tr>`);
@@ -132,7 +130,6 @@ test('a long card is cut into pictures between lines, never through one', async 
   }
 });
 
-/* Intent: every visual part a question may hold is drawn, and one that cannot be drawn says so. */
 test('each visual part of a card is drawn in a form that reads on a phone', async () => {
   const picture = join(folder, 'shot.png');
   const png = new PNG({ width: 4, height: 4 });
@@ -190,7 +187,6 @@ test('each visual part of a card is drawn in a form that reads on a phone', asyn
   assert.deepEqual(geometry.details.map((d) => d.summary), ['How it was checked']);
 });
 
-/* Intent: a wide drawing turned on its side stays within the card with labels that can be read, or keeps its shape and lists them. */
 test('a tall wide drawing fits the card, turned when its labels then read and listed when they cannot', async () => {
   const row = (labels: string[], step: number) =>
     `<figure><svg viewBox="0 0 750 500">${labels.map((label, i) => `<rect x="${i * step}" y="0" width="${step - 8}" height="80" fill="none" stroke="currentColor"/><text x="${i * step + 6}" y="48">${label}</text>`).join('')}</svg></figure>`;
@@ -240,7 +236,6 @@ test('a tall wide drawing fits the card, turned when its labels then read and li
   assert.deepEqual(pair.spilling, []);
 });
 
-/* Intent: each part of a card reads in the direction of its own words, whatever the rest of the card says. */
 test('Persian questions under an English title read right to left, in both looks', async () => {
   const spec: CardSpec = {
     origin,
@@ -266,7 +261,6 @@ test('Persian questions under an English title read right to left, in both looks
   }
 });
 
-/* Intent: a tool's styles and markup cannot hide, cover or imitate the source, title, questions or button places. */
 test('a card’s own styles and look-alike markup do not reach the title or questions', async () => {
   const { page, geometry } = await open({
     origin,
@@ -294,7 +288,6 @@ test('a card’s own styles and look-alike markup do not reach the title or ques
   assert.deepEqual(geometry.questions.map((q) => q.name), ['real']);
 });
 
-/* Intent: a browser that hangs while starting cannot hold up the queue past the time a drawing is given. */
 test('a browser that never starts is given up on in time, and the next card is not kept waiting', async (t) => {
   const stuck = join(folder, 'stuck-browser');
   writeFileSync(stuck, '#!/bin/sh\nexec sleep 8\n');
@@ -310,7 +303,6 @@ test('a browser that never starts is given up on in time, and the next card is n
   assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
 });
 
-/* Intent: the plain text form, used when drawing fails, keeps everything the question says. */
 test('the text form keeps what the card says, with each question before its buttons', () => {
   const blocks = textBlocks({
     origin,
@@ -327,7 +319,6 @@ test('the text form keeps what the card says, with each question before its butt
   ]);
 });
 
-/* Intent: the person sees which project and tool is asking, however long their names are. */
 test('the longest project and tool names are both shown whole', async () => {
   const project = `recipe-box-${'importer-'.repeat(5)}web1`;
   const tool = `claude-code-${'agent-'.repeat(4)}two1`;
@@ -350,7 +341,6 @@ test('the longest project and tool names are both shown whole', async () => {
   ]);
 });
 
-/* Intent: every picture a tool supplies is accounted for, with its caption, drawn or as text. */
 test('a supplied picture keeps its caption, and one that cannot be read is named', async () => {
   const good = join(folder, 'good.png');
   writeFileSync(good, solid(0, 128, 0));

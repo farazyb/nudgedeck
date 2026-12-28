@@ -77,7 +77,6 @@ test('a token typed in a terminal is not echoed, and the up arrow does not bring
   assert.ok(!screen.includes(TOKEN.split(':')[1]), screen);
 });
 
-/* Intent: a build that is not on npm never installs whatever holds its name there. */
 test('update refuses on an unpublished build and runs no installer', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-update-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

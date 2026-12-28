@@ -39,7 +39,7 @@ test('errors from Telegram and from a broken connection never carry the token', 
   for (const line of it.logs) assert.ok(!line.includes(secret), line);
 });
 
-/* Intent: what anyone on this computer offers as a key is not kept, so it can neither fill memory nor hide words. */
+// A kept guess would grow memory with every refused request and be blanked from later log lines.
 test('a key is remembered for hiding only once it is issued or proves true', async () => {
   const home = new Home(mkdtempSync(join(tmpdir(), 'nudgedeck-keys-')));
   home.toolKey('claude-code');
@@ -53,7 +53,6 @@ test('a key is remembered for hiding only once it is issued or proves true', asy
   rmSync(home.dir, { recursive: true, force: true });
 });
 
-/* Intent: two first connections at the same moment end with one secret, so both keys work. */
 test('two processes that both find no secret end up with the same one', async (t) => {
   const base = mkdtempSync(join(tmpdir(), 'nudgedeck-race-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));

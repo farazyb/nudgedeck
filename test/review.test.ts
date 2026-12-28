@@ -81,7 +81,6 @@ test('several picks and written words are reviewed, sent and collected as chosen
   assert.deepEqual(answers.when, { question: 'When?', answer: 'written: Saturday morning', picked: [], written: 'Saturday morning' });
 });
 
-/* Intent: a replaced question can no longer be answered. */
 test('a replaced card’s buttons answer nothing', async () => {
   const it = await world();
   after(() => it.close());
@@ -122,7 +121,6 @@ test('a file written as the answer is collected as that answer', async () => {
   assert.equal(readFileSync(answers.answer.files[0].path, 'utf8'), 'soup');
 });
 
-/* Intent: a file refused for its size is not an answer; what was typed before stays. */
 test('the caption of a file too large to receive replaces no answer', async () => {
   const it = await world();
   after(() => it.close());
@@ -145,7 +143,6 @@ test('the caption of a file too large to receive replaces no answer', async () =
   assert.equal(it.service.core.host('test').card(card.id)!.replies[0].text, 'About backup.zip, which was not received: The whole story');
 });
 
-/* Intent: the owner's later choice stands, however long an earlier file takes, a restart included. */
 test('a file that arrives after a later answer to its question is not added, and the owner is told', async () => {
   const it = await world();
   after(() => it.close());
@@ -187,7 +184,6 @@ test('a file that arrives after a later answer to its question is not added, and
   assert.equal(host().card(card.id)!.status, 'open');
 });
 
-/* Intent: two options with the same words stay two options, whatever the other options are called. */
 test('repeated option words get values no other option uses', async () => {
   const it = await world();
   after(() => it.close());
@@ -204,7 +200,6 @@ test('repeated option words get values no other option uses', async () => {
   assert.equal(answers.answer.answer, 'Go');
 });
 
-/* Intent: the record of what was sent appears even if sending it fails once and the question is changed meanwhile. */
 test('a long review becomes its short record although the first try fails and the question is revised', async () => {
   const it = await world();
   after(() => it.close());
@@ -236,4 +231,21 @@ test('a long review becomes its short record although the first try fails and th
   const [record] = it.fake.texts().filter((t) => t.startsWith('Sent at'));
   assert.match(record, /^Sent at \d\d:\d\d\nclaude-code: Many things\n1\. Yes \(default\)\n2\. Yes \(default\)/);
   assert.deepEqual(checks(), []);
+});
+
+test('a review Telegram will not delete loses its Send button when its question closes', async () => {
+  const it = await world();
+  after(() => it.close());
+  const host = it.service.core.host('test-bridge');
+  const card = host.ask({ origin: { tool: 'Infinitary' }, title: 'Which?', questions: [{ name: 'q', label: 'Which', kind: 'one', options: [{ value: 'a', label: 'One' }] }] });
+  await it.fake.until(() => it.fake.buttons().length, 'the card');
+  it.fake.tap(/One/);
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text.startsWith('✓')), 'the pick');
+  it.fake.tap('Review and send');
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Send'), 'the review');
+  it.fake.fail('deleteMessage', 400, 'Bad Request: message can\'t be deleted for everyone');
+
+  host.close(card.id, 'Closed.');
+
+  await it.fake.until(() => !it.fake.buttons().some((b) => b.text === 'Send'), 'the Send button to go');
 });

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
+import { toSpec } from '../src/mcp/operations.ts';
 import { OWNER } from './fake-telegram.ts';
 import { world } from './helpers.ts';
 
@@ -96,7 +97,6 @@ test('more files than one Telegram group holds all arrive, ten to a group', asyn
   assert.equal(it.fake.sent('sendDocument')[0].files.document.name, 'part-11.bin');
 });
 
-/* Intent: a card's picture is checked before it is read, and the card keeps the bytes it was asked with. */
 test('a changed picture makes a new question, and one that cannot be kept makes none', async () => {
   const it = await world();
   after(() => it.close());
@@ -139,7 +139,6 @@ test('a message nothing can take is answered honestly', async () => {
   assert.match(it.fake.texts()[0], /^No connected tool takes new messages, so this was not passed on\./);
 });
 
-/* Intent: a photo arrives at its largest, in whatever order Telegram lists its sizes. */
 test('the largest size of a photo is the one passed on', async () => {
   const it = await world();
   after(() => it.close());
@@ -156,7 +155,6 @@ test('the largest size of a photo is the one passed on', async () => {
   assert.equal(readFileSync(heard.replies[0].files[0].path, 'utf8'), '1080x1350');
 });
 
-/* Intent: the send limit holds for what is copied, and copies that will not be sent do not pile up. */
 test('a file that grows past the limit is not sent, and unused copies are removed', async () => {
   const it = await world();
   after(() => it.close());
@@ -192,4 +190,15 @@ test('a file that grows past the limit is not sent, and unused copies are remove
   assert.equal((await host().delivery(waiting.queued, 10_000)).state, 'delivered');
   assert.deepEqual(staged(), []);
   assert.equal(it.fake.sent('sendDocument').at(-1)!.files.document.bytes.toString(), 'results');
+});
+
+test('pictures named by NudgeDeck never take a name the tool gave, and two alike are refused', async () => {
+  const it = await world();
+  after(() => it.close());
+  const ask = { title: 'Which?', project: 'recipe-box', options: ['A', 'B'] };
+  const spec = toSpec({ ...ask, pictures: [{ path: '/one.png', name: 'picture2' }, { path: '/two.png' }] }, 'claude-code');
+
+  assert.deepEqual(spec.pictures!.map((p) => p.name), ['picture2', 'picture3']);
+  const twice = toSpec({ ...ask, pictures: [{ path: '/one.png', name: 'same' }, { path: '/two.png', name: 'same' }] }, 'claude-code');
+  assert.throws(() => it.service.core.host('mcp').ask(twice), /Two pictures have the same name/);
 });

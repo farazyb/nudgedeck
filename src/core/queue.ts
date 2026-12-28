@@ -55,6 +55,8 @@ export type Failed = (kind: string, payload: never, reason: string) => void;
  */
 export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () => boolean, failed: Failed): { stop(): Promise<void> } {
   ctx.store.run("UPDATE jobs SET status='pending' WHERE lane=? AND status='sending'", lane);
+  // Cancelled while being sent by a run that never settled: it is not tried again.
+  ctx.store.run("UPDATE jobs SET status='failed' WHERE lane=? AND status='cancelled'", lane);
   let stopped = false;
   let wake: (() => void) | undefined;
   let again = false;
@@ -79,8 +81,22 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
   // Only what is still marked as running: a job cancelled meanwhile stays cancelled.
   const putBack = (id: number): void => void ctx.store.run("UPDATE jobs SET status='pending' WHERE id=? AND status='sending'", id);
 
-  const run = async (job: Job): Promise<void> => {
-    const begun = generation(ctx.store);
+  /**
+   * Chooses the next job and marks it running in one transaction, so another process cannot
+   * disconnect or change the owner in between and have the job revived.
+   */
+  const claim = (): { job?: Job; begun?: number; wait?: number } =>
+    ctx.store.tx(() => {
+      // Without a bot and an owner there is nowhere to send; the work waits.
+      if (!ready()) return { wait: 1000 };
+      const job = ctx.store.get<Job>("SELECT * FROM jobs WHERE lane=? AND status='pending' ORDER BY ahead DESC, id LIMIT 1", lane);
+      if (!job) return {};
+      if (job.not_before > ctx.now()) return { wait: job.not_before - ctx.now() };
+      ctx.store.run("UPDATE jobs SET status='sending' WHERE id=?", job.id);
+      return { job, begun: generation(ctx.store) };
+    });
+
+  const run = async (job: Job, begun: number): Promise<void> => {
     const current = (): boolean => generation(ctx.store) === begun;
     const work: Work = {
       id: job.id,
@@ -95,45 +111,43 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
       const handler = handlers[job.kind];
       if (!handler) throw new Error(`no handler for ${job.kind}`);
       await handler(JSON.parse(job.payload) as never, work);
-      if (current()) finish(job.id);
-      else putBack(job.id);
+      ctx.store.tx(() => (current() ? finish(job.id) : putBack(job.id)));
     } catch (error) {
-      if (!current()) return putBack(job.id);
       const retry = retryable(error);
-      if (retry) {
-        const seconds = error instanceof TelegramError && error.retryAfter ? error.retryAfter : Math.min(2 ** job.attempts, 60);
-        ctx.store.run(
-          "UPDATE jobs SET status='pending', attempts=attempts+1, not_before=?, error=? WHERE id=?",
-          ctx.now() + seconds * 1000,
-          errorText(error),
-          job.id,
-        );
-      } else {
-        ctx.store.tx(() => {
-          const marked = ctx.store.run("UPDATE jobs SET status='failed', error=? WHERE id=?", errorText(error), job.id);
+      const settled = ctx.store.tx(() => {
+        if (!current()) {
+          putBack(job.id);
+          return false;
+        }
+        if (retry) {
+          const seconds = error instanceof TelegramError && error.retryAfter ? error.retryAfter : Math.min(2 ** job.attempts, 60);
+          ctx.store.run(
+            "UPDATE jobs SET status='pending', attempts=attempts+1, not_before=?, error=? WHERE id=? AND status='sending'",
+            ctx.now() + seconds * 1000,
+            errorText(error),
+            job.id,
+          );
+        } else {
+          const marked = ctx.store.run("UPDATE jobs SET status='failed', error=? WHERE id=? AND status='sending'", errorText(error), job.id);
           if (marked.changes) failed(job.kind, JSON.parse(job.payload) as never, errorText(error));
-        });
-      }
-      ctx.log(`${job.kind} ${retry ? 'will be tried again' : 'failed'}: ${errorText(error)}`);
+        }
+        return true;
+      });
+      if (settled) ctx.log(`${job.kind} ${retry ? 'will be tried again' : 'failed'}: ${errorText(error)}`);
     }
+    // Still cancelled means nothing confirmed it: its reason already says that it may have arrived.
+    ctx.store.run("UPDATE jobs SET status='failed' WHERE id=? AND status='cancelled'", job.id);
   };
 
   const loop = (async () => {
     while (!stopped) {
       again = false;
-      // Without a bot and an owner there is nowhere to send; the work waits.
-      if (!ready()) {
-        await sleep(1000);
-        continue;
-      }
-      const job = ctx.store.get<Job>("SELECT * FROM jobs WHERE lane=? AND status='pending' ORDER BY ahead DESC, id LIMIT 1", lane);
-      const wait = job ? job.not_before - ctx.now() : undefined;
-      if (!job || (wait !== undefined && wait > 0)) {
+      const { job, begun, wait } = claim();
+      if (!job) {
         if (!again) await sleep(wait);
         continue;
       }
-      ctx.store.run("UPDATE jobs SET status='sending' WHERE id=?", job.id);
-      await run(job);
+      await run(job, begun!);
       ctx.signal.emit('settled');
     }
   })();

@@ -65,10 +65,17 @@ export function toSpec(input: AskInput, tool: string): CardSpec {
     const label = input.options?.length ? (input.multiple ? 'Choose any' : 'Choose one') : 'Your answer';
     questions = [toQuestion({ ...input, question: label }, 'answer')];
   }
+  // A name of our own never takes one the tool gave to another picture.
+  const taken = new Set(input.pictures?.map((p) => p.name));
+  const unused = (n: number): string => {
+    while (taken.has(`picture${n}`)) n++;
+    taken.add(`picture${n}`);
+    return `picture${n}`;
+  };
   const pictures = input.pictures?.map((p, i): Picture => {
     const mime = MIME[extname(p.path).toLowerCase()];
     if (!mime) throw new Error(`${p.path} is not a PNG, JPEG or WebP picture.`);
-    return { name: p.name ?? `picture${i + 1}`, mime, path: p.path, caption: p.caption };
+    return { name: p.name ?? unused(i + 1), mime, path: p.path, caption: p.caption };
   });
   return {
     origin: { tool, project: input.project },

@@ -41,10 +41,9 @@ export async function sendFiles(
   ctx: Context,
   origin: Origin,
   paths: string[],
-  options: { caption?: string; card?: CardRef },
+  /** `since` counts the disconnects when the bot was found set up: copying takes a while, and one meanwhile refuses them. */
+  options: { caption?: string; card?: CardRef; since: number },
 ): Promise<SendFilesResult> {
-  // Copying takes a while, and a disconnect meanwhile must not leave these queued for a later owner.
-  const since = disconnects(ctx.store);
   const sent: FileRef[] = [];
   const from: string[] = [];
   const refused: SendFilesResult['refused'] = [];
@@ -99,7 +98,7 @@ export async function sendFiles(
   const card = options.card;
   const queued: number[] = [];
   ctx.store.tx(() => {
-    if (disconnects(ctx.store) !== since) {
+    if (disconnects(ctx.store) !== options.since) {
       dropStaged(sent.splice(0));
       refused.push(...from.map((path) => ({ path, reason: 'NudgeDeck was disconnected' })));
       return;
@@ -162,6 +161,7 @@ function readPicture(path: string): Buffer {
  */
 export function keepPictures(ctx: Context, spec: CardSpec): CardSpec {
   if (!spec.pictures?.length) return spec;
+  if (new Set(spec.pictures.map((p) => p.name)).size !== spec.pictures.length) throw new Error('Two pictures have the same name.');
   const pictures = spec.pictures.map((picture): Picture => {
     const found = checked(ctx, picture.path);
     if (typeof found === 'string') throw new Error(`Picture ${picture.name}: ${found}.`);
