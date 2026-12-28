@@ -103,14 +103,21 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
   };
 }
 
-export async function readJson<T>(request: IncomingMessage, limit = 4 * 1024 * 1024): Promise<T> {
+/** The most a request body may hold, in bytes. */
+export const BODY_LIMIT = 4 * 1024 * 1024;
+
+/*
+ * A body over the limit is read to its end, and dropped, before it is refused: answering sooner closes
+ * the connection while it is still being written to, and macOS then discards the unread answer.
+ */
+export async function readJson<T>(request: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > limit) throw new Error('The request is too large.');
-    chunks.push(chunk as Buffer);
+    if (size <= BODY_LIMIT) chunks.push(chunk as Buffer);
   }
+  if (size > BODY_LIMIT) throw new Error('The request is too large.');
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as T;
 }
 

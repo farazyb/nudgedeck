@@ -4,8 +4,9 @@
  */
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
+import { finished } from 'node:stream/promises';
 import type { Extension } from '../core/extension.ts';
-import { readJson, refuse, reply } from '../core/http.ts';
+import { BODY_LIMIT, readJson, refuse, reply } from '../core/http.ts';
 import { errorText } from '../core/redact.ts';
 import { operations } from './operations.ts';
 import { INPUTS, type Operation } from './schema.ts';
@@ -24,9 +25,10 @@ export function mcpExtension(version: string): Extension {
         serverFactory(version, call, (request) => request!.headers.get(TOOL)!),
         { legacy: 'stateless' },
       );
-      // The adapter refuses a body over 4 MB before the handler sees it.
-      const node = toNodeHandler(handler);
-      host.route('/mcp', (request, response, tool) => {
+      const node = toNodeHandler(handler, { maxRequestBodySize: BODY_LIMIT });
+      host.route('/mcp', async (request, response, tool) => {
+        // The adapter refuses a declared size over the limit without reading it; readJson says why it is read first.
+        if (Number(request.headers['content-length']) > BODY_LIMIT) await finished(request.resume());
         // Set over anything the caller sent under that name.
         request.headers[TOOL] = tool;
         const given = request.rawHeaders;
