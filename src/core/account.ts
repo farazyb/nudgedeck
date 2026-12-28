@@ -1,7 +1,9 @@
 import type { Home } from './config.ts';
 import type { Store } from './store.ts';
 import { Telegram, type User } from './telegram.ts';
-import { handOver, owner } from './owner.ts';
+import { dropStaged } from './files.ts';
+import { disconnects, handOver, owner } from './owner.ts';
+import type { FileRef } from './model.ts';
 
 export interface Bot {
   id: number;
@@ -38,19 +40,26 @@ function forgetOwner(store: Store): void {
   });
 }
 
+const DISCONNECTED = 'NudgeDeck was disconnected before this was sent.';
+
 /** Forgets the bot and its owner. Open questions close, since nobody can answer them. */
 export async function disconnect(home: Home, store: Store): Promise<void> {
   const token = home.token();
   const who = owner(store);
   store.tx(() => {
     forgetOwner(store);
-    store.run('DELETE FROM jobs');
+    // Kept as failures rather than deleted, so whoever waits on one does not read it as delivered.
+    store.run("UPDATE jobs SET status='failed', error=? WHERE status<>'failed'", DISCONNECTED);
+    store.setMeta('disconnects', String(disconnects(store) + 1));
     store.run("UPDATE cards SET status='closed', closed_note='NudgeDeck was disconnected before this was answered.' WHERE status='open'");
   });
+  home.forgetToken();
+  for (const job of store.all<{ payload: string }>("SELECT payload FROM jobs WHERE kind='files'")) {
+    dropStaged((JSON.parse(job.payload) as { files: FileRef[] }).files);
+  }
   if (token && who) {
     await new Telegram(token, home.config().apiBase)
       .call('deleteMyCommands', { scope: { type: 'chat', chat_id: who.chatId } })
       .catch(() => {});
   }
-  home.forgetToken();
 }

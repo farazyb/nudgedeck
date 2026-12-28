@@ -38,7 +38,9 @@ export function attachment(message: Message): Attachment | undefined {
   // An animation also arrives as a document; it is one file.
   if (message.animation) return named(message.animation, 'animation', '.mp4');
   if (message.document) return named(message.document, 'file', '');
-  if (message.photo?.length) return named(message.photo[message.photo.length - 1], 'photo', '.jpg');
+  // Telegram lists a photo's sizes in no promised order.
+  const photo = message.photo?.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
+  if (photo) return named(photo, 'photo', '.jpg');
   if (message.video) return named(message.video, 'video', '.mp4');
   if (message.audio) return named(message.audio, 'audio', '.mp3');
   if (message.voice) return named(message.voice, 'voice', '.ogg');

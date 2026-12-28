@@ -208,6 +208,14 @@ test('a tall wide drawing fits the card, turned when its labels then read and li
         // Font size in the drawing's units, times the pixels each unit takes on screen.
         pixels: parseFloat(getComputedStyle(label).fontSize) * (parseFloat(getComputedStyle(svg).width) / svg.viewBox.baseVal.width),
         listed: [...root.querySelectorAll('.nd-labels li')].map((li) => li.textContent),
+        // Labels not wholly inside the box drawn before them.
+        spilling: [...root.querySelectorAll('text')]
+          .filter((text) => {
+            const words = text.getBoundingClientRect();
+            const box = text.previousElementSibling!.getBoundingClientRect();
+            return words.left < box.left - 1 || words.right > box.right + 1 || words.top < box.top - 1 || words.bottom > box.bottom + 1;
+          })
+          .map((text) => text.textContent),
       };
     });
     await page.close();
@@ -224,6 +232,12 @@ test('a tall wide drawing fits the card, turned when its labels then read and li
   assert.ok(!crowded.turned);
   assert.ok(crowded.left >= 0 && crowded.right <= 360, `${crowded.left} to ${crowded.right}`);
   assert.deepEqual(crowded.listed, names);
+
+  // Two boxes joined by a line, where making the second label larger once pushed it over its box's edge.
+  const pair = await look(
+    `<figure><svg viewBox="0 0 750 90"><rect x="0" y="10" width="220" height="50" fill="none" stroke="currentColor"/><text x="20" y="40">The phone app</text><path d="M230 35H510" stroke="currentColor"/><rect x="520" y="10" width="220" height="50" fill="none" stroke="currentColor"/><text x="540" y="40">The sync server</text></svg></figure>`,
+  );
+  assert.deepEqual(pair.spilling, []);
 });
 
 /* Intent: each part of a card reads in the direction of its own words, whatever the rest of the card says. */
@@ -311,4 +325,65 @@ test('the text form keeps what the card says, with each question before its butt
     '[picture: the screen]',
     'actions',
   ]);
+});
+
+/* Intent: the person sees which project and tool is asking, however long their names are. */
+test('the longest project and tool names are both shown whole', async () => {
+  const project = `recipe-box-${'importer-'.repeat(5)}web1`;
+  const tool = `claude-code-${'agent-'.repeat(4)}two1`;
+  assert.deepEqual([project.length, tool.length], [60, 40]);
+  const { page } = await open({ origin: { tool, project }, title: 'Which colour?' });
+  const seen = await page.evaluate(() => {
+    const tab = document.querySelector<HTMLElement>('.nd-tab')!;
+    const edge = tab.getBoundingClientRect();
+    return [...tab.children].map((part) => {
+      const name = part as HTMLElement;
+      const box = name.getBoundingClientRect();
+      const cut = name.scrollWidth > name.clientWidth + 1 && getComputedStyle(name).overflow !== 'visible';
+      return { words: name.innerText.replace(/\s/g, ''), whole: !cut && box.left >= edge.left - 1 && box.right <= edge.right + 1 && box.bottom <= edge.bottom + 1 };
+    });
+  });
+  await page.close();
+  assert.deepEqual(seen, [
+    { words: project, whole: true },
+    { words: tool, whole: true },
+  ]);
+});
+
+/* Intent: every picture a tool supplies is accounted for, with its caption, drawn or as text. */
+test('a supplied picture keeps its caption, and one that cannot be read is named', async () => {
+  const good = join(folder, 'good.png');
+  writeFileSync(good, solid(0, 128, 0));
+  const broken = join(folder, 'broken.png');
+  writeFileSync(broken, 'not a picture');
+  const spec: CardSpec = {
+    origin,
+    title: 'Pictures',
+    body: `<p><img src="nd:placed" alt="a screen"></p><figure><img src="nd:figured"><figcaption>Said by the body</figcaption></figure><p><img src="nd:broken-placed"></p>`,
+    pictures: [
+      { name: 'placed', mime: 'image/png', path: good, caption: 'The new screen' },
+      { name: 'figured', mime: 'image/png', path: good, caption: 'Said by the body' },
+      { name: 'broken-placed', mime: 'image/png', path: broken, caption: 'The broken one' },
+      { name: 'bare', mime: 'image/png', path: good },
+      { name: 'broken-loose', mime: 'image/png', path: broken },
+    ],
+  };
+  const { page } = await open(spec);
+  const drawn = await page.evaluate(shownText);
+  await page.close();
+  const times = (text: string, words: string) => text.split(words).length - 1;
+  assert.equal(times(drawn, 'The new screen'), 1);
+  assert.equal(times(drawn, 'Said by the body'), 1);
+  assert.equal(times(drawn, 'The broken one'), 1);
+  assert.match(drawn, /Picture not shown: broken-placed/);
+  assert.match(drawn, /Picture not shown: broken-loose/);
+
+  const written = textBlocks(spec)
+    .map((b) => (b.t === 'text' ? b.text : ''))
+    .join('\n');
+  assert.equal(times(written, 'The new screen'), 1);
+  assert.equal(times(written, 'Said by the body'), 1);
+  assert.equal(times(written, 'The broken one'), 1);
+  assert.match(written, /\[picture: bare\]/);
+  assert.match(written, /\[picture: broken-loose\]/);
 });

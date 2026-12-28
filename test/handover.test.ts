@@ -1,8 +1,9 @@
-/*
- * Intent, from the review's findings on handing the bot over: whoever owns the bot now gets the open
- * questions, and nothing queued, pressed or typed for an earlier owner, bot or version acts after that.
- */
+/* Intent: whoever owns the bot now gets the open questions, and only what was meant for them. */
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { startIfAlone, startService } from '../src/cli/service.ts';
 import { disconnect, replaceToken } from '../src/core/account.ts';
@@ -10,7 +11,7 @@ import { AlreadyRunning } from '../src/core/config.ts';
 import type { OwnerEvent } from '../src/core/extension.ts';
 import { owner, startPairing } from '../src/core/owner.ts';
 import { enqueue } from '../src/core/queue.ts';
-import { OWNER, STRANGER } from './fake-telegram.ts';
+import { OWNER, STRANGER, TOKEN } from './fake-telegram.ts';
 import { plainRenderer, world } from './helpers.ts';
 
 const colours = { title: 'Which colour?', project: 'recipe-box', options: ['Green', 'Blue'], wait_seconds: 0 };
@@ -70,12 +71,20 @@ test('disconnecting closes the open question and says so to its asker', async ()
   assert.deepEqual([out.status, out.note], ['closed', 'NudgeDeck was disconnected before this was answered.']);
 });
 
-/* Intent, from the review: only one process listens to the bot, whatever a status call would have said. */
+/* Intent: one process listens to the bot, since Telegram allows one. */
 test('a second service cannot start while one runs, and can once it stops', async () => {
   const it = await world();
   after(() => it.close());
-  await assert.rejects(startService(it.home, { renderer: plainRenderer }), AlreadyRunning);
-  assert.equal(await startIfAlone(it.home, { renderer: plainRenderer }), undefined);
+  // A second service that wrongly starts is closed again, so the test fails instead of hanging.
+  const second = startService(it.home, { renderer: plainRenderer, log: () => {} });
+  second.then(
+    (started) => started.close(),
+    () => {},
+  );
+  await assert.rejects(second, AlreadyRunning);
+  const alone = await startIfAlone(it.home, { renderer: plainRenderer, log: () => {} });
+  await alone?.close();
+  assert.equal(alone, undefined);
   await it.service.close();
   const next = await startIfAlone(it.home, { renderer: plainRenderer, log: () => {} });
   assert.ok(next);
@@ -84,7 +93,6 @@ test('a second service cannot start while one runs, and can once it stops', asyn
 
 const merge = { origin: { tool: 'Infinitary' }, title: 'Merge it?', questions: [{ name: 'why', label: 'Why?', kind: 'text' as const }] };
 
-/* Intent, from the review: words written to an earlier or closed question never reach the current one. */
 test('a reply to the writing prompt of a replaced or closed question is turned away', async () => {
   const it = await world();
   after(() => it.close());
@@ -111,7 +119,6 @@ test('a reply to the writing prompt of a replaced or closed question is turned a
   assert.equal(it.service.core.ctx.store.get<{ draft: string }>('SELECT draft FROM cards WHERE id=?', card.id)!.draft.includes('first version'), false);
 });
 
-/* Intent, from the review: an answer is handed over as it was given, even if the card changed before anyone listened. */
 test('a listener that comes late gets the answered version and its answer', async () => {
   const it = await world();
   after(() => it.close());
@@ -131,7 +138,6 @@ test('a listener that comes late gets the answered version and its answer', asyn
   assert.deepEqual([event.card.version, event.card.spec.title, event.card.answer?.action], [1, 'Merge it?', 'merge']);
 });
 
-/* Intent, from the review: stopping the service ends every wait at once. */
 test('a call waiting for an answer returns when the service stops', async () => {
   const it = await world();
   after(() => it.close());
@@ -141,4 +147,113 @@ test('a call waiting for an answer returns when the service stops', async () => 
   await it.restart();
   assert.equal((await waiting).status, 'waiting');
   assert.ok(Date.now() - began < 5000);
+});
+
+/* Intent: a message that had not gone out when the bot was disconnected reaches no later owner and is never reported as delivered. */
+test('disconnecting while a message and a file are on their way delivers neither later and says so', async (t) => {
+  const it = await world();
+  after(() => it.close());
+  const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-handover-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const report = join(folder, 'report.txt');
+  writeFileSync(report, 'results');
+  const { store } = it.service.core.ctx;
+  const host = it.service.core.host('mcp');
+  const origin = { tool: 'claude-code' };
+
+  const release = it.fake.hold('sendMessage');
+  const first = host.tell(origin, 'Already on its way');
+  await it.fake.until(() => it.fake.sent('sendMessage').length, 'the first message to leave');
+  const second = host.tell(origin, 'Still waiting');
+  const queued = await host.sendFiles(origin, [report], {});
+  const copying = host.sendFiles(origin, [report], {});
+  await disconnect(it.home, store);
+  release();
+
+  assert.deepEqual((await copying).sent, []);
+  assert.deepEqual((await copying).refused, [{ path: report, reason: 'NudgeDeck was disconnected' }]);
+  const lost = { state: 'failed', reason: 'NudgeDeck was disconnected before this was sent.' };
+  assert.deepEqual(await host.delivery(second, 5000), lost);
+  assert.deepEqual(await host.delivery(queued.queued, 5000), lost);
+  assert.deepEqual(await host.delivery(first, 5000), { state: 'delivered' });
+  assert.deepEqual(readdirSync(it.home.outgoing), []);
+
+  it.home.saveToken(TOKEN);
+  const { code } = startPairing(store, Date.now());
+  it.fake.send(OWNER, { text: code });
+  await it.fake.until(() => it.fake.texts().some((text) => text.startsWith('You are now the owner')), 'the new pairing');
+  await host.delivery(host.tell(origin, 'After reconnecting'), 5000);
+  assert.deepEqual(
+    it.fake.sent('sendMessage').map((c) => c.params.text.split('\n')[1]),
+    ['Already on its way', '', 'After reconnecting'],
+  );
+  assert.equal(it.fake.sent('sendDocument').length, 0);
+});
+
+test('tool messages under way when the owner moves arrive once, after their question', async (t) => {
+  const it = await world();
+  after(() => it.close());
+  const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-handover-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const report = join(folder, 'report.txt');
+  writeFileSync(report, 'results');
+  const agent = await it.client();
+  const asked = await it.call(agent, 'ask', colours);
+  await it.fake.until(() => it.fake.buttons().length, 'the card');
+  it.fake.calls.length = 0;
+  const { store } = it.service.core.ctx;
+
+  const release = it.fake.hold('sendMessage');
+  const tell = (message: string) => it.call(agent, 'tell', { message, project: 'recipe-box', question_id: asked.question_id });
+  const first = tell('Sent during the move');
+  await it.fake.until(() => it.fake.sent('sendMessage').length, 'the first message to leave');
+  const second = tell('Waiting its turn');
+  await it.fake.until(() => store.get<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE kind='text'")!.n === 2, 'the second to be queued');
+  const { code } = startPairing(store, Date.now());
+  it.fake.send(STRANGER, { text: code });
+  await it.fake.until(() => owner(store)?.chatId === STRANGER.id, 'the new owner');
+  release();
+
+  assert.equal((await first).delivery, 'delivered');
+  assert.equal((await second).delivery, 'delivered');
+  const sent = it.fake.calls.filter((c) => c.method.startsWith('send'));
+  assert.deepEqual(
+    sent.map((c) => [c.method, c.params.chat_id, c.params.text?.split('\n').at(-1)]),
+    [
+      ['sendMessage', OWNER.id, 'Sent during the move'],
+      ['sendMessage', STRANGER.id, 'Tap the buttons under a question, then check your answers and send them. Reply to a question to add words or files to it.'],
+      ['sendRichMessage', STRANGER.id, undefined],
+      ['sendMessage', STRANGER.id, 'Waiting its turn'],
+    ],
+  );
+  const question = it.fake.button('A · Green').messageId;
+  assert.equal(sent[3].params.reply_parameters.message_id, question);
+});
+
+/* Intent: a service that fails to start leaves nothing listening, so the next start works. */
+test('a start that fails after the listeners are up, or between them, leaves neither behind', async () => {
+  const it = await world();
+  after(() => it.close());
+  await it.service.close();
+  const broken = { name: 'broken', start: async () => Promise.reject(new Error('the extension did not start')) };
+  await assert.rejects(startService(it.home, { renderer: plainRenderer, log: () => {}, extensions: [broken] }), /did not start/);
+  const reached = await new Promise<boolean>((resolve) => {
+    const socket = connect(it.home.socket, () => (socket.destroy(), resolve(true)));
+    socket.on('error', () => resolve(false));
+  });
+  assert.equal(reached, false);
+
+  // A folder where the private socket belongs stops the second listener after the first is up.
+  const probe = createServer();
+  const port = await new Promise<number>((resolve) => probe.listen(0, '127.0.0.1', () => resolve((probe.address() as AddressInfo).port)));
+  await new Promise((resolve) => probe.close(resolve));
+  it.home.saveConfig({ port });
+  mkdirSync(it.home.socket);
+  await assert.rejects(startService(it.home, { renderer: plainRenderer, log: () => {} }));
+  await new Promise<void>((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
+  });
+  rmSync(it.home.socket, { recursive: true });
+  it.service = await startService(it.home, { renderer: plainRenderer, log: () => {} });
 });

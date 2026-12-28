@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { privateDir, readIfPresent, writePrivate } from './paths.ts';
+import { createPrivate, privateDir, readIfPresent, writePrivate } from './paths.ts';
 import { addSecret } from './redact.ts';
 
 export interface Config {
@@ -101,12 +101,9 @@ export class Home {
 
   private secret(): string {
     const path = join(this.dir, 'keys.json');
-    let text = readIfPresent(path);
-    if (!text) {
-      text = JSON.stringify({ install: randomBytes(32).toString('base64url') });
-      writePrivate(path, text);
-    }
-    const { install } = JSON.parse(text) as { install: string };
+    // Read back after creating: two first calls at once must both use the one that was kept.
+    if (!readIfPresent(path)) createPrivate(path, JSON.stringify({ install: randomBytes(32).toString('base64url') }));
+    const { install } = JSON.parse(readIfPresent(path)!) as { install: string };
     addSecret(install);
     return install;
   }
@@ -114,17 +111,24 @@ export class Home {
   /** A key that says which tool holds it: the name, signed with this copy's secret. */
   toolKey(tool: string): string {
     if (!TOOL_NAME.test(tool)) throw new Error('A tool name is up to 40 letters, digits, dots, dashes or underscores.');
-    const key = `${tool}.${createHmac('sha256', this.secret()).update(tool).digest('base64url')}`;
+    const key = this.signed(tool);
     addSecret(key);
     return key;
+  }
+
+  private signed(tool: string): string {
+    return `${tool}.${createHmac('sha256', this.secret()).update(tool).digest('base64url')}`;
   }
 
   /** The tool a key was made for, or nothing when the key is not one of this copy's. */
   toolOf(key: string): string | undefined {
     const tool = key.slice(0, Math.max(0, key.lastIndexOf('.')));
     if (!TOOL_NAME.test(tool)) return undefined;
-    const expected = Buffer.from(this.toolKey(tool));
+    const expected = Buffer.from(this.signed(tool));
     const given = Buffer.from(key);
-    return given.length === expected.length && timingSafeEqual(given, expected) ? tool : undefined;
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return undefined;
+    // Only a key that proved true is remembered for redaction: anyone on this computer can offer others.
+    addSecret(key);
+    return tool;
   }
 }

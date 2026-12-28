@@ -34,6 +34,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
   // Before anything touches Telegram or the queue, so two copies never work at once.
   const release = home.lock();
   let core: Core | undefined;
+  let http: Awaited<ReturnType<typeof serve>> | undefined;
   try {
     core = new Core({
       home,
@@ -45,7 +46,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
     });
     const running = core;
     const port = home.config().port;
-    const http = await serve({
+    const listening = await serve({
       port,
       socket: home.socket,
       toolOf: (key) => home.toolOf(key),
@@ -57,20 +58,24 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
         ? new Error(`Another program uses port ${port}. Set a different "port" in ${home.dir}/config.json.`)
         : error;
     });
+    http = listening;
     await running.start();
     return {
       core: running,
-      port: http.port,
+      port: listening.port,
       async close() {
         // Waiting calls are told first, then no new ones are taken, and only then does the state close.
         running.quit();
-        await http.close();
+        await listening.close();
         await running.stop();
         release();
       },
     };
   } catch (error) {
-    core?.ctx.store.close();
+    // Whatever had started is stopped again, in the order a running service stops.
+    core?.quit();
+    await http?.close();
+    await core?.stop();
     release();
     throw error;
   }

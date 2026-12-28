@@ -61,7 +61,8 @@ export async function build(input: PageInput): Promise<Geometry> {
   const picture = (item: PageInput['pictures'][number]): HTMLImageElement => {
     const image = document.createElement('img');
     image.src = item.src;
-    image.alt = item.caption ?? '';
+    image.alt = item.caption ?? item.name;
+    image.dataset.ndName = item.name;
     shown.add(item.name);
     return image;
   };
@@ -70,6 +71,10 @@ export async function build(input: PageInput): Promise<Geometry> {
     const named = source.startsWith('nd:') ? input.pictures.find((p) => p.name === source.slice(3)) : undefined;
     if (named) {
       image.setAttribute('src', named.src);
+      image.dataset.ndName = named.name;
+      // Its caption goes under the first place it stands, unless the words there already give it.
+      const said = image.closest('figure')?.querySelector('figcaption')?.textContent;
+      if (named.caption && !shown.has(named.name) && !said?.includes(named.caption)) image.after(el('figcaption', undefined, named.caption));
       shown.add(named.name);
     } else if (!source.startsWith('data:image/')) {
       image.replaceWith(missing(`Picture not shown${image.alt ? `: ${image.alt}` : ''}`));
@@ -260,7 +265,11 @@ export async function build(input: PageInput): Promise<Geometry> {
   const decoded = (): Promise<unknown> => Promise.all(all<HTMLImageElement>('img').map((image) => image.decode().catch(() => {})));
   await Promise.all([...document.fonts].map((face) => face.load().catch(() => face)));
   await document.fonts.ready;
-  await decoded();
+  await Promise.all(
+    all<HTMLImageElement>('img').map((image) =>
+      image.decode().catch(() => image.replaceWith(missing(`Picture not shown: ${image.dataset.ndName ?? (image.alt || 'it cannot be read')}`))),
+    ),
+  );
 
   // Tables become one block per row where the columns cannot sit side by side on a phone.
   const stack = (table: HTMLTableElement, tradeoff: boolean): void => {
@@ -334,12 +343,23 @@ export async function build(input: PageInput): Promise<Geometry> {
         const pad = a.height * 0.24;
         const hits = (b: DOMRect, q: number): boolean => a.left < b.right - 1 && b.left < a.right - 1 && a.top + pad < b.bottom - q && b.top + q < a.bottom - pad;
         t.forEach((b, j) => j > i && hits(b, b.height * 0.24) && found.add(`t${i}-${j}`));
-        g.forEach((b, j) => hits(b, 0) && found.add(`g${i}-${j}`));
+        g.forEach((b, j) => {
+          // A label wholly inside a box is not the same as one crossing its edge.
+          const inside =
+            shapes[j].tagName !== 'path' && a.left >= b.left - 1 && a.right <= b.right + 1 && a.top + pad >= b.top - 1 && a.bottom - pad <= b.bottom + 1;
+          if (hits(b, 0)) found.add(`${inside ? 'in' : 'g'}${i}-${j}`);
+        });
         if (a.right > frame.right + 3 || a.left < frame.left - 3) found.add(`o${i}`);
       });
       return found;
     };
     const base = overlaps();
+    /** New collisions, and labels that have left the box that held them. */
+    const spoiled = (): string[] => {
+      const now = overlaps();
+      const left = [...base].filter((x) => x.startsWith('in') && !now.has(x)).map((x) => `g${x.slice(2)}`);
+      return [...now].filter((x) => !x.startsWith('in') && !base.has(x)).concat(left);
+    };
     const own = labels.map((t) => parseFloat(getComputedStyle(t).fontSize) || 12.5);
     const written = svg.getAttribute('style');
     const reset = (): void => {
@@ -360,13 +380,11 @@ export async function build(input: PageInput): Promise<Geometry> {
           t.style.fontSize = `${size / scale}px`;
           t.style.transform = '';
         });
-        let bad = [...overlaps()].filter((x) => !base.has(x));
-        for (const x of bad) {
+        for (const x of spoiled()) {
           const i = Number(x.slice(1).split('-')[0]);
           labels[i].style.transform = `translateY(${(size / scale - own[i]) * 0.8}px)`;
         }
-        bad = [...overlaps()].filter((x) => !base.has(x));
-        if (!bad.length) return true;
+        if (!spoiled().length) return true;
       }
       return false;
     };

@@ -6,7 +6,7 @@ import { NetworkError, TelegramError } from './telegram.ts';
 export type Lane = 'chat' | 'downloads';
 
 /** Writes work down before it is done, so a restart finds it. Call inside the transaction that caused it. */
-export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean } = {}): number {
+export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean; ahead?: boolean } = {}): number {
   const lane = options.lane ?? 'chat';
   const body = JSON.stringify(payload);
   // Edits draw the current state when they run, so one waiting edit covers any number of changes.
@@ -14,7 +14,7 @@ export function enqueue(ctx: Context, kind: string, payload: object, options: { 
     const waiting = ctx.store.get<{ id: number }>("SELECT id FROM jobs WHERE kind=? AND payload=? AND status='pending'", kind, body);
     if (waiting) return waiting.id;
   }
-  const { id } = ctx.store.run("INSERT INTO jobs(lane,kind,payload,status) VALUES(?,?,?,'pending')", lane, kind, body);
+  const { id } = ctx.store.run("INSERT INTO jobs(lane,kind,payload,status,ahead) VALUES(?,?,?,'pending',?)", lane, kind, body, Number(options.ahead ?? false));
   queueMicrotask(() => ctx.signal.emit('job'));
   return id;
 }
@@ -26,8 +26,8 @@ export interface Work {
   current(): boolean;
   /**
    * Writes what the job achieved and that it is finished, together, so a process that dies in
-   * between does not do it again. A run that is no longer current writes nothing: its job, if the
-   * handover kept it, runs again for the new chat.
+   * between does not do it again. A run that is no longer current still finishes, since what it sent
+   * was confirmed, but writes nothing else: that belongs to the old chat.
    */
   done(effects?: () => void): void;
 }
@@ -76,7 +76,8 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
     });
 
   const finish = (id: number): void => void ctx.store.run('DELETE FROM jobs WHERE id=?', id);
-  const putBack = (id: number): void => void ctx.store.run("UPDATE jobs SET status='pending' WHERE id=?", id);
+  // Only what is still marked as running: a job cancelled meanwhile stays cancelled.
+  const putBack = (id: number): void => void ctx.store.run("UPDATE jobs SET status='pending' WHERE id=? AND status='sending'", id);
 
   const run = async (job: Job): Promise<void> => {
     const begun = generation(ctx.store);
@@ -86,8 +87,7 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
       current,
       done: (effects) =>
         ctx.store.tx(() => {
-          if (!current()) return;
-          effects?.();
+          if (current()) effects?.();
           finish(job.id);
         }),
     };
@@ -126,7 +126,7 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
         await sleep(1000);
         continue;
       }
-      const job = ctx.store.get<Job>("SELECT * FROM jobs WHERE lane=? AND status='pending' ORDER BY id LIMIT 1", lane);
+      const job = ctx.store.get<Job>("SELECT * FROM jobs WHERE lane=? AND status='pending' ORDER BY ahead DESC, id LIMIT 1", lane);
       const wait = job ? job.not_before - ctx.now() : undefined;
       if (!job || (wait !== undefined && wait > 0)) {
         if (!again) await sleep(wait);

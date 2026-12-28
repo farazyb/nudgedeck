@@ -1,7 +1,7 @@
 /* Intent: files of any type travel both ways unchanged under their real names, limits are said, and nothing is dropped silently. */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -96,7 +96,7 @@ test('more files than one Telegram group holds all arrive, ten to a group', asyn
   assert.equal(it.fake.sent('sendDocument')[0].files.document.name, 'part-11.bin');
 });
 
-/* Intent, from the review: a card's picture is checked before it is read, and the card keeps the bytes it was asked with. */
+/* Intent: a card's picture is checked before it is read, and the card keeps the bytes it was asked with. */
 test('a changed picture makes a new question, and one that cannot be kept makes none', async () => {
   const it = await world();
   after(() => it.close());
@@ -137,4 +137,59 @@ test('a message nothing can take is answered honestly', async () => {
   it.fake.send(OWNER, { text: 'please fix the login page' });
   await it.fake.until(() => it.fake.texts().length, 'the reply');
   assert.match(it.fake.texts()[0], /^No connected tool takes new messages, so this was not passed on\./);
+});
+
+/* Intent: a photo arrives at its largest, in whatever order Telegram lists its sizes. */
+test('the largest size of a photo is the one passed on', async () => {
+  const it = await world();
+  after(() => it.close());
+  const agent = await it.client();
+  const asked = await it.call(agent, 'ask', { title: 'Which photo?', project: 'recipe-box', wait_seconds: 0 });
+  await it.fake.until(() => it.fake.buttons().length, 'the card');
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/photo-sizes.json', import.meta.url), 'utf8')) as { photo: { width: number; height: number }[] };
+  const photo = recorded.photo.map(({ width, height }) => {
+    const bytes = `${width}x${height}`;
+    return { file_id: it.fake.stored(Buffer.from(bytes)), width, height, file_size: bytes.length };
+  });
+  it.fake.send(OWNER, { photo }, it.fake.button('Review and send').messageId);
+  const heard = await it.call(agent, 'collect', { question_id: asked.question_id, wait_seconds: 20 });
+  assert.equal(readFileSync(heard.replies[0].files[0].path, 'utf8'), '1080x1350');
+});
+
+/* Intent: the send limit holds for what is copied, and copies that will not be sent do not pile up. */
+test('a file that grows past the limit is not sent, and unused copies are removed', async () => {
+  const it = await world();
+  after(() => it.close());
+  const host = () => it.service.core.host('mcp');
+  const origin = { tool: 'claude-code' };
+  const staged = () => readdirSync(it.home.outgoing);
+
+  const growing = join(folder, 'growing.log');
+  writeFileSync(growing, 'small');
+  const copying = host().sendFiles(origin, [growing], {});
+  // Grown after its size was checked, before its bytes are read.
+  truncateSync(growing, 50 * 1024 * 1024 + 1);
+  const out = await copying;
+  assert.deepEqual(out.sent, []);
+  assert.match(out.refused[0].reason, /^it is over 50 MB and a Telegram bot can send up to 50 MB$/);
+  assert.deepEqual(staged(), []);
+
+  const report = join(folder, 'report.txt');
+  writeFileSync(report, 'results');
+  it.fake.fail('sendDocument', 400, 'Bad Request: not today');
+  const refused = await host().sendFiles(origin, [report], {});
+  assert.equal((await host().delivery(refused.queued, 5000)).state, 'failed');
+  assert.deepEqual(staged(), []);
+  assert.equal(readFileSync(report, 'utf8'), 'results');
+
+  it.fake.fail('sendDocument', 500, 'Internal Server Error');
+  const waiting = await host().sendFiles(origin, [report], {});
+  await it.fake.until(() => it.fake.sent('sendDocument').length === 2, 'the first try');
+  // What a process stopped in the middle of a copy leaves.
+  mkdirSync(join(it.home.outgoing, 'send-left-behind'));
+  writeFileSync(join(it.home.outgoing, 'send-left-behind', 'report.txt'), 'res');
+  await it.restart();
+  assert.equal((await host().delivery(waiting.queued, 10_000)).state, 'delivered');
+  assert.deepEqual(staged(), []);
+  assert.equal(it.fake.sent('sendDocument').at(-1)!.files.document.bytes.toString(), 'results');
 });

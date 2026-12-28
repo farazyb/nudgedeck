@@ -44,7 +44,6 @@ test('a press handled before a restart is not handled again after it', async () 
   assert.deepEqual(it.service.core.host('test').card(card.id)!.answer!.fields.q.values, ['a']);
 });
 
-/* Intent, from the review: a process that dies while finishing a job does not do its work twice. */
 test('a reply interrupted between keeping it and crossing its job off is kept once', async () => {
   const it = await world();
   after(() => it.close());

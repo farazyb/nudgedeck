@@ -32,6 +32,18 @@ export function generation(store: Store): number {
   return Number(store.meta('generation') ?? 0);
 }
 
+/** Grows with each disconnect, so work that was under way when it happened is not queued after it. */
+export function disconnects(store: Store): number {
+  return Number(store.meta('disconnects') ?? 0);
+}
+
+/** A number for each thing the owner does, so a slow one cannot undo a later one. */
+export function nextChoice(store: Store): number {
+  const next = Number(store.meta('choices') ?? 0) + 1;
+  store.setMeta('choices', String(next));
+  return next;
+}
+
 /**
  * The bot or its owner changed. Everything queued or recorded for the old chat is void: message ids,
  * buttons, downloads and commands. Tools' own messages still wait for whoever owns the bot next.

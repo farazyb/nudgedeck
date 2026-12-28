@@ -41,3 +41,28 @@ test('a rich message Telegram refuses goes as ordinary pictures with its buttons
   await answer(it);
   assert.equal(it.service.core.host('test').card(card.id)!.status, 'answered');
 });
+
+/* Intent: a plainer form replaces a refused one, never sits beside it, even when taking the old one back fails at first. */
+test('parts of a refused form are gone before the plainer form is shown, through a failed removal and a restart', async () => {
+  const it = await world({
+    renderer: {
+      ...plainRenderer,
+      async draw(card, folder, theme) {
+        const [picture, question, ...rest] = await plainRenderer.draw(card, folder, theme);
+        return [picture, question, picture, ...rest];
+      },
+    },
+  });
+  after(() => it.close());
+  it.fake.fail('sendRichMessage', 400, 'Bad Request: RICH_MESSAGE_INVALID');
+  // The first picture arrives and the second is refused.
+  it.fake.fail('sendPhoto', 400, 'Bad Request: PHOTO_INVALID_DIMENSIONS', 1);
+  it.fake.fail('deleteMessage', 500, 'Internal Server Error');
+  it.service.core.host('test').ask(spec);
+  await it.fake.until(() => it.fake.sent('deleteMessage').length === 1, 'the failed removal');
+  await it.restart();
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Review and send'), 'the text form');
+
+  assert.deepEqual([...it.fake.chat.values()].map((m) => m.method), ['sendMessage']);
+  assert.equal(it.fake.sent('sendPhoto').length, 2);
+});

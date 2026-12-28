@@ -12,17 +12,26 @@ export interface CardRef {
  * Queues a message to the owner, split into as many as its length needs. Each part carries the
  * head, so none is left without its source, and each belongs to the card's conversation.
  */
-export function say(ctx: Context, text: string, options: { head?: string; replyTo?: number; origin?: Origin; card?: CardRef } = {}): number[] {
-  const { head, origin, card } = options;
+export function say(
+  ctx: Context,
+  text: string,
+  options: { head?: string; replyTo?: number; origin?: Origin; card?: CardRef; ahead?: boolean } = {},
+): number[] {
+  const { head, origin, card, ahead } = options;
   return ctx.store.tx(() =>
     chunks(text, 4096 - (head ? head.length + 1 : 0)).map((chunk, i) =>
-      enqueue(ctx, 'text', {
-        text: head ? `${head}\n${chunk}` : chunk,
-        bold: head?.length,
-        origin,
-        card,
-        ...(i === 0 ? { first: true, replyTo: options.replyTo } : {}),
-      }),
+      enqueue(
+        ctx,
+        'text',
+        {
+          text: head ? `${head}\n${chunk}` : chunk,
+          bold: head?.length,
+          origin,
+          card,
+          ...(i === 0 ? { first: true, replyTo: options.replyTo } : {}),
+        },
+        { ahead },
+      ),
     ),
   );
 }

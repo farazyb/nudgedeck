@@ -86,8 +86,9 @@ export const CSS = `
 *{box-sizing:border-box;animation:none!important;transition:none!important}
 html,body{margin:0}
 body{width:${WIDTH}px;background:var(--page);color:var(--fg-2);font:400 16px/1.5 var(--font-sans);padding:14px 10px 12px;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
-.nd-tab{display:inline-flex;gap:8px;align-items:center;height:36px;padding:10px 16px 6px;background:var(--raised);border-radius:12px 12px 0 0;font:650 14px/1.2 var(--font-sans);color:var(--fg-3);max-width:100%;white-space:nowrap;overflow:hidden}
-.nd-tab b{color:var(--accent);overflow:hidden;text-overflow:ellipsis}
+.nd-tab{display:inline-flex;flex-wrap:wrap;column-gap:8px;align-items:center;min-height:36px;padding:10px 16px 6px;background:var(--raised);border-radius:12px 12px 0 0;font:650 14px/1.2 var(--font-sans);color:var(--fg-3);max-width:100%;overflow-wrap:anywhere}
+.nd-tab b{color:var(--accent)}
+.nd-tab>*{min-width:0}
 #doc{background:var(--raised);border-radius:0 14px 14px 14px;padding:14px 18px 18px}
 [dir=rtl] .nd-tab{border-radius:12px 12px 0 0}
 [dir=rtl] #doc{border-radius:14px 0 14px 14px}

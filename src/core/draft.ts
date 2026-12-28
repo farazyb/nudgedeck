@@ -4,6 +4,8 @@ import type { Action, CardSpec, FieldAnswer, FileRef, Question } from './model.t
 export interface Draft {
   picks: Record<string, string[]>;
   written: Record<string, { text: string; files: FileRef[] }>;
+  /** Per question, which of the owner's choices set it. A file can arrive after a later choice. */
+  at?: Record<string, number>;
   /** Grows with every change, so a Send button can tell whether it still shows the current picks. */
   rev: number;
   /** The open review or confirmation: which button led there, and how far along it is. */
@@ -17,7 +19,7 @@ export const own = <T>(record: Record<string, T>, name: string): T | undefined =
 
 export const takesWriteIn = (q: Question): boolean => q.kind === 'text' || q.writeIn === true;
 
-export function pick(q: Question, draft: Draft, option: number): Draft {
+export function pick(q: Question, draft: Draft, option: number, order: number): Draft {
   const value = q.options?.[option]?.value;
   if (value === undefined) return draft;
   const before = own(draft.picks, q.name) ?? [];
@@ -25,13 +27,15 @@ export function pick(q: Question, draft: Draft, option: number): Draft {
   const after = q.kind === 'many' ? (selected ? before.filter((v) => v !== value) : [...before, value]) : selected ? [] : [value];
   const written = { ...draft.written };
   if (q.kind === 'one' && after.length) delete written[q.name];
-  return { ...draft, picks: { ...draft.picks, [q.name]: after }, written, rev: draft.rev + 1 };
+  // Picks and written words sit side by side where several can be chosen, so only a single choice replaces.
+  const at = q.kind === 'one' ? { ...draft.at, [q.name]: order } : draft.at;
+  return { ...draft, picks: { ...draft.picks, [q.name]: after }, written, at, rev: draft.rev + 1 };
 }
 
-export function write(q: Question, draft: Draft, text: string, files: FileRef[]): Draft {
+export function write(q: Question, draft: Draft, text: string, files: FileRef[], order: number): Draft {
   const picks = { ...draft.picks };
   if (q.kind === 'one') delete picks[q.name];
-  return { ...draft, picks, written: { ...draft.written, [q.name]: { text, files } }, rev: draft.rev + 1 };
+  return { ...draft, picks, written: { ...draft.written, [q.name]: { text, files } }, at: { ...draft.at, [q.name]: order }, rev: draft.rev + 1 };
 }
 
 export interface Resolved {

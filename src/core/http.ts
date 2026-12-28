@@ -78,19 +78,17 @@ export async function serve(options: HttpOptions): Promise<{ port: number; close
     { port: options.port, host: ADDRESS },
   );
   port = (web.address() as { port: number }).port;
-  // The caller holds the lock, so a socket already there was left by a process that died.
-  rmSync(options.socket, { force: true });
-  let own: Server;
+  const own = createServer((request, response) => answer(request, response, true));
   try {
-    own = await listen(
-      createServer((request, response) => answer(request, response, true)),
-      { path: options.socket },
-    );
+    // The caller holds the lock, so a socket already there was left by a process that died.
+    rmSync(options.socket, { force: true });
+    await listen(own, { path: options.socket });
+    chmodSync(options.socket, 0o600);
   } catch (error) {
     web.close();
+    own.close();
     throw error;
   }
-  chmodSync(options.socket, 0o600);
 
   return {
     port,

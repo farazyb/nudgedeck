@@ -1,6 +1,6 @@
 /* Every change to a card's state is in one transaction with the jobs that show it. */
-import { changed, loadCard, saveDraft, view, type Context, type LoadedCard } from './context.ts';
-import { emptyDraft, pick, resolve, write, type Draft } from './draft.ts';
+import { changed, clock, label, loadCard, saveDraft, view, type Context, type LoadedCard } from './context.ts';
+import { emptyDraft, fieldWords, own, pick, resolve, write, type Draft } from './draft.ts';
 import { actionsOf, type Answer, type CardSpec, type CardView, type FileRef } from './model.ts';
 import { enqueue } from './queue.ts';
 
@@ -61,21 +61,24 @@ function store(ctx: Context, card: LoadedCard, draft: Draft): void {
   if (draft.review) enqueue(ctx, 'review', { id: card.id }, { once: true });
 }
 
-export function pickOption(ctx: Context, card: LoadedCard, question: number, option: number): void {
+export function pickOption(ctx: Context, card: LoadedCard, question: number, option: number, order: number): void {
   const q = card.data.questions?.[question];
   if (!q) return;
   // Picks change what a confirmation would send, so it starts over from the review.
-  const draft = pick(q, card.picks, option);
+  const draft = pick(q, card.picks, option, order);
   if (draft.review) draft.review = { ...draft.review, step: draft.review.step === 'danger' && !card.data.questions?.length ? 'danger' : 'check' };
   store(ctx, card, draft);
 }
 
-export function writeAnswer(ctx: Context, card: LoadedCard, name: string, text: string, files: FileRef[]): void {
+/** False when a choice the owner made after this one already answers the question. */
+export function writeAnswer(ctx: Context, card: LoadedCard, name: string, text: string, files: FileRef[], order: number): boolean {
   const q = card.data.questions?.find((item) => item.name === name);
-  if (!q) return;
-  const draft = write(q, card.picks, text, files);
+  if (!q) return true;
+  if ((own(card.picks.at ?? {}, name) ?? 0) > order) return false;
+  const draft = write(q, card.picks, text, files, order);
   if (draft.review) draft.review = { ...draft.review, step: 'check' };
   store(ctx, card, draft);
+  return true;
 }
 
 export type Pressed = 'answered' | 'review' | 'changed' | 'missing' | 'gone';
@@ -120,10 +123,30 @@ function send(ctx: Context, card: LoadedCard, draft: Draft, index: number): Pres
   );
   if (!done.changes) return 'gone';
   enqueue(ctx, 'refresh', { id: card.id }, { once: true });
-  if (draft.review) enqueue(ctx, 'sent', { id: card.id });
+  if (draft.review) enqueue(ctx, 'sent', receipt(card, answer));
   ctx.store.run('UPDATE cards SET draft=? WHERE id=?', JSON.stringify({ ...draft, review: undefined }), card.id);
   changed(ctx, card.id);
   return 'answered';
+}
+
+/** What the review's messages become once the answer is sent. */
+export interface Receipt {
+  id: number;
+  version: number;
+  source: string;
+  text: string;
+}
+
+function receipt(card: LoadedCard, answer: Answer): Receipt {
+  const lines = (card.data.questions ?? []).flatMap((q, i) => {
+    const field = answer.fields[q.name];
+    const words = field ? fieldWords(q, field) : '';
+    return words ? [`${i + 1}. ${words}${field.defaulted ? ' (default)' : ''}`] : [];
+  });
+  const action = actionsOf(card.data).find((a) => a.id === answer.action);
+  const head = `Sent at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
+  const source = label(card.data);
+  return { id: card.id, version: card.version, source, text: [head, `${source}: ${card.data.title}`, ...lines].join('\n') };
 }
 
 export function cancelReview(ctx: Context, card: LoadedCard): void {

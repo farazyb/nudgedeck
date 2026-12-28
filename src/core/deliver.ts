@@ -1,9 +1,10 @@
 /* Jobs that put things in the chat record each message Telegram confirmed, so a retry goes on from there. */
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeCard } from './cards.ts';
+import { closeCard, type Receipt } from './cards.ts';
 import { changed, clock, label, loadCard, type Context, type LoadedCard } from './context.ts';
 import { fieldWords, resolve } from './draft.ts';
+import { drawingFolder, dropStaged } from './files.ts';
 import { paginate, parts, richBlocks, rowsFor, type Block, type Layout, type Part } from './layout.ts';
 import { actionsOf, type Answer, type FileRef, type Origin } from './model.ts';
 import { owner } from './owner.ts';
@@ -88,13 +89,15 @@ export function footer(ctx: Context, card: LoadedCard): string | undefined {
   const answer = JSON.parse(card.answer) as Answer;
   const when = `Answered from Telegram at ${clock(answer.at)}.`;
   const tool = card.data.origin.tool;
+  // Nothing confirms that the answer arrived, so the note says only what was done with it.
   return card.delivered_at
-    ? `${when} ${tool} received it at ${clock(card.delivered_at)}.`
+    ? `${when} Sent back to ${tool} at ${clock(card.delivered_at)}.`
     : `${when} ${tool} gets it when it checks question ${card.id}.`;
 }
 
 export function deliveryJobs(ctx: Context): Handlers {
-  const folder = (id: number, version: number): string => join(ctx.home.outgoing, `card-${id}-${version}`);
+  const folder = (id: number, version: number): string => drawingFolder(ctx.home, id, version);
+  const dropDrawing = (id: number, version: number): void => rmSync(folder(id, version), { recursive: true, force: true });
 
   async function draw(card: LoadedCard): Promise<Layout> {
     const stored = card.layout ? (JSON.parse(card.layout) as Layout) : undefined;
@@ -167,9 +170,14 @@ export function deliveryJobs(ctx: Context): Handlers {
   async function sendCard({ id, version }: CardRef, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
-    if (!card || !chat || card.version !== version || card.status === 'closed') return;
+    // What was drawn for a card that will not be sent has no further use.
+    if (!card || !chat || card.version !== version || card.status === 'closed') return dropDrawing(id, version);
     let layout = await draw(card);
     for (;;) {
+      // Parts sent in a form since refused are taken back first, so the card is never there twice.
+      for (const m of cardMessages(ctx, id, version)) {
+        if ((JSON.parse(m.data) as Sent).mode !== layout.mode) await remove(chat, m.message_id, work);
+      }
       if (!work.current()) return;
       try {
         if (layout.mode === 'rich') await sendRich(card, chat, layout, work);
@@ -179,18 +187,12 @@ export function deliveryJobs(ctx: Context): Handlers {
         if (!(error instanceof TelegramError) || error.code !== 400 || layout.mode === 'text') throw error;
         ctx.log(`Telegram refused card ${id} as ${layout.mode}: ${errorText(error)}`);
         const next: Layout = layout.mode === 'rich' ? { ...layout, mode: 'pictures' } : { version, mode: 'text', blocks: textBlocks(card.data) };
-        // Parts already sent in the refused form are taken back, so the card is not there twice.
-        for (const m of cardMessages(ctx, id, version)) {
-          if (!work.current()) return;
-          await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: m.message_id }).catch(() => {});
-          ctx.store.run('DELETE FROM messages WHERE chat_id=? AND message_id=?', chat, m.message_id);
-        }
         layout = next;
         keep(id, layout);
       }
     }
     if (!work.current()) return;
-    rmSync(folder(id, version), { recursive: true, force: true });
+    dropDrawing(id, version);
     // Picks or an answer made while later parts were going out reach the earlier ones too.
     const now = loadCard(ctx, id)!;
     if (now.status !== 'open' || now.picks.rev > 0) await refresh({ id }, work);
@@ -297,8 +299,10 @@ export function deliveryJobs(ctx: Context): Handlers {
     return { text, keyboard: [row] };
   }
 
-  const reviewRows = (id: number): { message_id: number; version: number }[] =>
-    ctx.store.all<{ message_id: number; version: number }>("SELECT message_id, version FROM messages WHERE card_id=? AND role='review' ORDER BY message_id", id);
+  const reviewRows = (id: number, version?: number): { message_id: number; version: number }[] =>
+    ctx.store
+      .all<{ message_id: number; version: number }>("SELECT message_id, version FROM messages WHERE card_id=? AND role='review' ORDER BY message_id", id)
+      .filter((row) => version === undefined || row.version === version);
 
   async function remove(chat: number, messageId: number, work: Work): Promise<void> {
     if (!work.current()) return;
@@ -311,13 +315,13 @@ export function deliveryJobs(ctx: Context): Handlers {
   }
 
   /**
-   * Makes the card's review messages read `pages`: edited in place while their number holds, sent
+   * Makes the review messages of one version of a card read `pages`: edited in place while their number holds, sent
    * afresh when it does not. The buttons sit under the last page, after everything they would send.
    */
-  async function show(chat: number, card: LoadedCard, pages: string[], keyboard: object[][] | undefined, work: Work): Promise<void> {
+  async function show(chat: number, card: CardRef, pages: string[], keyboard: object[][] | undefined, work: Work): Promise<void> {
     const markup = (i: number) => (keyboard && i === pages.length - 1 ? { reply_markup: { inline_keyboard: keyboard } } : {});
-    let rows = reviewRows(card.id);
-    if (rows.length === pages.length && rows.every((r) => r.version === card.version)) {
+    let rows = reviewRows(card.id, card.version);
+    if (rows.length === pages.length) {
       let gone = false;
       for (const [i, row] of rows.entries()) {
         if (!work.current()) return;
@@ -329,7 +333,7 @@ export function deliveryJobs(ctx: Context): Handlers {
         }
       }
       if (!gone) return;
-      rows = reviewRows(card.id);
+      rows = reviewRows(card.id, card.version);
     }
     for (const row of rows) await remove(chat, row.message_id, work);
     let to = cardMessages(ctx, card.id, card.version).at(-1)?.message_id;
@@ -361,22 +365,15 @@ export function deliveryJobs(ctx: Context): Handlers {
     for (const row of reviewRows(id)) await remove(chat, row.message_id, work);
   }
 
-  /** The review turns into the record of what was sent. */
-  async function sent({ id }: { id: number }, work: Work): Promise<void> {
-    const card = loadCard(ctx, id);
+  /**
+   * The review turns into the record of what was sent. The job holds the words and the version, since
+   * the card may be revised before they are shown.
+   */
+  async function sent({ id, version, source, text }: Receipt, work: Work): Promise<void> {
     const chat = owner(ctx.store)?.chatId;
-    if (!card?.answer || !chat || !reviewRows(id).length) return;
-    const answer = JSON.parse(card.answer) as Answer;
-    const lines = (card.data.questions ?? []).flatMap((q, i) => {
-      const field = answer.fields[q.name];
-      const words = field ? fieldWords(q, field) : '';
-      return words ? [`${i + 1}. ${words}${field.defaulted ? ' (default)' : ''}`] : [];
-    });
-    const action = actionsOf(card.data).find((a) => a.id === answer.action);
-    const head = `Sent at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
-    const source = label(card.data);
-    await show(chat, card, paginate([head, `${source}: ${card.data.title}`, ...lines].join('\n'), source), undefined, work);
-    work.done(() => ctx.store.run("UPDATE messages SET role='receipt' WHERE card_id=? AND role='review'", id));
+    if (!chat) return;
+    await show(chat, { id, version }, paginate(text, source), undefined, work);
+    work.done(() => ctx.store.run("UPDATE messages SET role='receipt' WHERE card_id=? AND version=? AND role='review'", id, version));
   }
 
   async function prompt({ id, version, question }: { id: number; version: number; question: number }, work: Work): Promise<void> {
@@ -456,8 +453,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     work.done(() => {
       for (const message of messages) record(ctx, chat, message.message_id, 'tool', {}, payload.card, payload.origin);
     });
-    if (!work.current()) return;
-    for (const file of payload.files) rmSync(join(file.path, '..'), { recursive: true, force: true });
+    dropStaged(payload.files);
   }
 
   return { card: sendCard, refresh, retire, note, review, sent, prompt, text, files } as unknown as Handlers;
@@ -465,8 +461,11 @@ export function deliveryJobs(ctx: Context): Handlers {
 
 /** What a job that will never succeed leaves behind: its asker and the owner both learn of it. */
 export function deliveryFailed(ctx: Context): Failed {
-  return (kind, payload: { id?: number; version?: number; origin?: Origin; name?: string }, reason) => {
+  return (kind, payload: { id?: number; version?: number; origin?: Origin; name?: string; files?: FileRef[] }, reason) => {
+    // A failed job is never tried again, so the copies made for it can go.
+    if (kind === 'files') dropStaged(payload.files!);
     if (kind === 'card') {
+      rmSync(drawingFolder(ctx.home, payload.id!, payload.version!), { recursive: true, force: true });
       const card = loadCard(ctx, payload.id!);
       if (!card || card.version !== payload.version || card.status !== 'open') return;
       closeCard(ctx, card.id, `Telegram refused this question, so it did not reach the phone: ${reason}`);
@@ -484,8 +483,8 @@ export function deliveryFailed(ctx: Context): Failed {
   };
 }
 
-/** Marks the answer as received by its asker, once. */
-export function markReceived(ctx: Context, id: number): boolean {
+/** Marks the answer as handed back to its asker, once. */
+export function markReturned(ctx: Context, id: number): boolean {
   const done = ctx.store.run("UPDATE cards SET delivered_at=? WHERE id=? AND status='answered' AND delivered_at IS NULL", ctx.now(), id);
   if (done.changes) changed(ctx, id);
   return done.changes > 0;

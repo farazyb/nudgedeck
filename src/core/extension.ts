@@ -49,8 +49,8 @@ export interface Host {
   card(id: number): CardView | undefined;
   /** Resolves when the card changes, the time runs out or the signal aborts. */
   changed(id: number, milliseconds: number, signal?: AbortSignal): Promise<void>;
-  /** The answer reached the asker; the card says so. */
-  received(id: number): void;
+  /** The answer was handed back to its asker, though nothing says it arrived; the card says when. */
+  returned(id: number): void;
   /** A message that asks nothing. `card` puts it under that card. Returns what `delivery` follows. */
   tell(origin: Origin, text: string, options?: { title?: string; card?: number }): number[];
   sendFiles(origin: Origin, paths: string[], options?: { caption?: string; card?: number }): Promise<SendFilesResult>;

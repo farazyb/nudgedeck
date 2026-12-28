@@ -1,9 +1,9 @@
 import { insertCard, reviseCard, closeCard } from './cards.ts';
 import type { Home } from './config.ts';
 import { loadCard, newSignal, view, label, type Context, type Renderer } from './context.ts';
-import { deliveryFailed, deliveryJobs, markReceived } from './deliver.ts';
+import { deliveryFailed, deliveryJobs, markReturned } from './deliver.ts';
 import type { Delivery, Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
-import { dropPictures, keepPictures, sendFiles } from './files.ts';
+import { dropPictures, dropUnheld, keepPictures, sendFiles } from './files.ts';
 import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
 import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
@@ -67,6 +67,7 @@ export class Core {
 
   async start(): Promise<void> {
     dropPictures(this.ctx);
+    dropUnheld(this.ctx);
     for (const extension of this.options.extensions ?? []) {
       const running = await extension.start(this.host(extension.name));
       if (running) this.running.push(running);
@@ -110,8 +111,12 @@ export class Core {
       return card;
     };
     const ref = (id: number | undefined) => (id === undefined ? undefined : { id, version: mine(id).version });
-    const prepared = (spec: CardSpec): CardSpec => {
+    // Checked again inside each transaction that queues: a disconnect may come from another process.
+    const connected = (): void => {
       if (!this.ready) throw new Error(NOT_SET_UP);
+    };
+    const prepared = (spec: CardSpec): CardSpec => {
+      connected();
       return keepPictures(ctx, spec);
     };
     return {
@@ -120,6 +125,7 @@ export class Core {
         const kept = prepared(spec);
         const key = options?.key ?? (options?.once ? createHash('sha256').update(JSON.stringify(kept)).digest('hex') : undefined);
         return ctx.store.tx(() => {
+          connected();
           // Whether the answer was collected does not matter: asking again must not send again.
           const asked =
             key && ctx.store.get<{ id: number }>("SELECT id FROM cards WHERE source=? AND key=? AND status<>'closed' ORDER BY id DESC LIMIT 1", source, key);
@@ -128,7 +134,11 @@ export class Core {
       },
       revise: (id, spec) => {
         mine(id);
-        return reviseCard(ctx, id, prepared(spec));
+        const kept = prepared(spec);
+        return ctx.store.tx(() => {
+          connected();
+          return reviseCard(ctx, id, kept);
+        });
       },
       close: (id, note) => {
         mine(id);
@@ -140,20 +150,21 @@ export class Core {
       },
       changed: (id, milliseconds, signal) =>
         this.next(`card:${id}`, milliseconds, signal),
-      received: (id) => {
+      returned: (id) => {
         mine(id);
         ctx.store.tx(() => {
-          if (markReceived(ctx, id)) enqueue(ctx, 'refresh', { id }, { once: true });
+          if (markReturned(ctx, id)) enqueue(ctx, 'refresh', { id }, { once: true });
         });
       },
-      tell: (origin, text, options) => {
-        if (!this.ready) throw new Error(NOT_SET_UP);
-        const card = ref(options?.card);
-        const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
-        return say(ctx, text, { head, origin, card });
-      },
+      tell: (origin, text, options) =>
+        ctx.store.tx(() => {
+          connected();
+          const card = ref(options?.card);
+          const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
+          return say(ctx, text, { head, origin, card });
+        }),
       sendFiles: async (origin, paths, options) => {
-        if (!this.ready) throw new Error(NOT_SET_UP);
+        connected();
         return sendFiles(ctx, origin, paths, { caption: options?.caption, card: ref(options?.card) });
       },
       delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
@@ -198,8 +209,6 @@ export class Core {
         if (job?.status === 'failed') return { state: 'failed', reason: job.error ?? 'Telegram refused it.' };
         waiting ||= Boolean(job);
       }
-      // Disconnecting drops what was queued, which must not read as delivered.
-      if (!this.ctx.home.token()) return { state: 'failed', reason: 'NudgeDeck was disconnected.' };
       if (!waiting) return { state: 'delivered' };
       if (Date.now() >= until || signal?.aborted || this.abort.signal.aborted) return { state: 'queued' };
       await this.next('settled', until - Date.now(), signal);
@@ -298,8 +307,8 @@ export class Core {
           continue;
         }
         store.tx(() => {
-          const rows = store.all<{ payload: string }>('SELECT payload FROM albums WHERE group_id=? ORDER BY message_id', group.group_id);
-          take(this.ctx, listeners, rows.map((r) => JSON.parse(r.payload) as Message));
+          const rows = store.all<{ payload: string; choice: number }>('SELECT payload, choice FROM albums WHERE group_id=? ORDER BY message_id', group.group_id);
+          take(this.ctx, listeners, rows.map((r) => JSON.parse(r.payload) as Message), Math.min(...rows.map((r) => r.choice)));
           store.run('DELETE FROM albums WHERE group_id=?', group.group_id);
         });
       }

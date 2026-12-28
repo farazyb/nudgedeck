@@ -29,7 +29,8 @@ export class FakeTelegram {
   private readonly server: Server;
   private readonly updates: Update[] = [];
   private readonly files = new Map<string, Buffer>();
-  private readonly failures: { method: string; code: number; description: string }[] = [];
+  private readonly failures: { method: string; code: number; description: string; after: number }[] = [];
+  private readonly held = new Map<string, Promise<void>>();
   private nextMessage = 100;
   private nextUpdate = 5000;
   private nextFile = 1;
@@ -87,8 +88,16 @@ export class FakeTelegram {
     return id;
   }
 
-  fail(method: string, code: number, description: string): void {
-    this.failures.push({ method, code, description });
+  /** Refuses one call to `method`, letting `after` of them through first. */
+  fail(method: string, code: number, description: string, after = 0): void {
+    this.failures.push({ method, code, description, after });
+  }
+
+  /** Keeps the answer to the next call of `method` back until the returned function is called. */
+  hold(method: string): () => void {
+    let release!: () => void;
+    this.held.set(method, new Promise<void>((resolve) => (release = resolve)));
+    return release;
   }
 
   sent(method: string): Call[] {
@@ -152,8 +161,11 @@ export class FakeTelegram {
     } else call.params = JSON.parse((await web.text()) || '{}');
     if (method !== 'getUpdates') this.calls.push(call);
 
+    const held = this.held.get(method);
+    this.held.delete(method);
+    await held;
     const failure = this.failures.findIndex((f) => f.method === method);
-    if (failure >= 0) {
+    if (failure >= 0 && this.failures[failure].after-- <= 0) {
       const [{ code, description }] = this.failures.splice(failure, 1);
       return answer(code, { ok: false, error_code: code, description });
     }

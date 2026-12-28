@@ -31,4 +31,8 @@ test('a question asked over MCP is answered from Telegram and collected', async 
   const answered = await it.call(agent, 'collect', { question_id: asked.question_id });
   assert.equal(answered.status, 'answered');
   assert.deepEqual(answered.answers.answer.picked, ['Yes']);
+  // Nothing confirms that the reply carrying the answer arrived, so the card claims only that it was sent.
+  const note = () => JSON.stringify([...it.fake.chat.values()].find((m) => m.params.rich_message)!.params);
+  await it.fake.until(() => note().includes(' at ') && note().includes('claude-code at'), 'the note under the card');
+  assert.match(note(), /Answered from Telegram at \d\d:\d\d\. Sent back to claude-code at \d\d:\d\d\./);
 });

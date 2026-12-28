@@ -1,4 +1,4 @@
-/* Intent, from the review: what could not be delivered or received is said, and nothing already held is lost to it. */
+/* Intent: what could not be delivered or received is said, and nothing already held is lost to it. */
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { OWNER } from './fake-telegram.ts';

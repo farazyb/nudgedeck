@@ -9,7 +9,18 @@ const BREAKS = new Set(
 
 const attribute = (node: Tree.Element, name: string): string | undefined => node.attrs.find((a) => a.name === name)?.value;
 
-export function htmlToText(html: string, question: (name: string) => string): string {
+const textOf = (node: Tree.ChildNode): string =>
+  node.nodeName === '#text' ? (node as Tree.TextNode).value : 'childNodes' in node ? node.childNodes.map(textOf).join('') : '';
+
+/** The words under the figure this element stands in. */
+function figureCaption(node: Tree.Element): string {
+  for (let at = node.parentNode; at && 'tagName' in at; at = at.parentNode) {
+    if (at.tagName === 'figure') return at.childNodes.filter((c) => 'tagName' in c && c.tagName === 'figcaption').map(textOf).join(' ');
+  }
+  return '';
+}
+
+export function htmlToText(html: string, question: (name: string) => string, picture: (name: string, around: string) => string): string {
   let out = '';
   const line = (): void => {
     if (out && !out.endsWith('\n')) out += '\n';
@@ -29,7 +40,10 @@ export function htmlToText(html: string, question: (name: string) => string): st
     }
     if (tag === 'img') {
       const alt = attribute(node, 'alt');
-      out += `[picture${alt ? `: ${alt}` : ''}]`;
+      const source = attribute(node, 'src') ?? '';
+      const supplied = source.startsWith('nd:') ? picture(source.slice(3), figureCaption(node)) : '';
+      const words = [...new Set([alt, supplied])].filter(Boolean).join('. ');
+      out += `[picture${words ? `: ${words}` : ''}]`;
       return;
     }
     if (tag === 'nd-question') {
@@ -95,13 +109,25 @@ export function textBlocks(spec: CardSpec): Block[] {
   // The body is split where it places questions, so each set of buttons follows its own words.
   const marker = '\u0000';
   const names: string[] = [];
-  const body = htmlToText(spec.body ?? '', (name) => `${marker}${names.push(name) - 1}${marker}`);
+  const described = new Set<string>();
+  const body = htmlToText(
+    spec.body ?? '',
+    (name) => `${marker}${names.push(name) - 1}${marker}`,
+    (name, around) => {
+      const found = spec.pictures?.find((p) => p.name === name);
+      if (!found || described.has(name)) return '';
+      described.add(name);
+      if (!found.caption) return found.name;
+      return around.includes(found.caption) ? '' : found.caption;
+    },
+  );
   body.split(marker).forEach((piece, i) => {
     if (i % 2) place(names[Number(piece)]);
     else if (piece.trim()) pending += `\n\n${piece.trim()}`;
   });
+  // Text cannot show a picture, so each one the body does not place is still named.
   for (const picture of spec.pictures ?? []) {
-    if (picture.caption && !(spec.body ?? '').includes(`nd:${picture.name}`)) pending += `\n\n[picture: ${picture.caption}]`;
+    if (!described.has(picture.name)) pending += `\n\n[picture: ${picture.caption || picture.name}]`;
   }
   for (const question of questions) place(question.name);
   flush();

@@ -29,12 +29,15 @@ export interface Result {
 const MIME: Record<string, Picture['mime']> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
 
 function toQuestion(input: NonNullable<AskInput['questions']>[number], name: string): Question {
-  const seen = new Set<string>();
-  const options = input.options?.map((o, i) => {
-    const item = typeof o === 'string' ? { label: o } : o;
-    // The label is the value, so the answer reads as the person saw it.
-    const value = seen.has(item.label) ? `${item.label} (${i + 1})` : item.label;
-    seen.add(value);
+  const items = input.options?.map((o) => (typeof o === 'string' ? { label: o } : o));
+  const labels = new Set(items?.map((item) => item.label));
+  const taken = new Set<string>();
+  const options = items?.map((item, i) => {
+    // The label is the value, so the answer reads as the person saw it. A repeated one is numbered,
+    // with a number no other option's words or value already use.
+    let value = item.label;
+    for (let n = i + 1; taken.has(value) || (value !== item.label && labels.has(value)); n++) value = `${item.label} (${n})`;
+    taken.add(value);
     return { ...item, value };
   });
   const fallback = input.default === undefined ? undefined : [input.default].flat();
@@ -134,8 +137,8 @@ export function operations(host: Host) {
       await host.changed(id, until - Date.now(), signal);
       card = host.card(id)!;
     }
-    // A caller that went away has not received anything.
-    if (card.status === 'answered' && !signal?.aborted) host.received(id);
+    // Nothing is sent back to a caller that went away.
+    if (card.status === 'answered' && !signal?.aborted) host.returned(id);
     return result(card);
   }
 

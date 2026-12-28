@@ -38,7 +38,6 @@ test('a foreign Host, a foreign Origin and a missing or wrong key are refused', 
   assert.equal(await post(port, '/status', good), 404);
 });
 
-// Intent: the review's finding that one malformed or oversized request must not stop or swell the service.
 test('a malformed target and an oversized body are refused, and the service goes on answering', async () => {
   const it = await world();
   after(() => it.close());

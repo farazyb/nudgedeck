@@ -66,7 +66,6 @@ test('another tool cannot read the question, even one that calls itself by the f
   await assert.rejects(it.call(mine, 'collect', { question_id: bridged.id }), /There is no question/);
 });
 
-/* Intent, from the review: asking again never sends again, also long after the answer was collected. */
 test('the same question asked an hour after its answer was collected is not sent again', async () => {
   let ahead = 0;
   const it = await world({ now: () => Date.now() + ahead });
@@ -89,7 +88,6 @@ test('the same question asked an hour after its answer was collected is not sent
   assert.equal(it.fake.sent('sendRichMessage').length, 1);
 });
 
-/* Intent, from the review: a default is taken only where it can apply, and any allowed name keys an answer. */
 test('a default that could never apply is refused, and a question may be named like an object’s own parts', async () => {
   const it = await world();
   after(() => it.close());
@@ -130,7 +128,6 @@ test('the stdio command passes a tool’s call to the running service under the 
   assert.equal(it.fake.texts()[0], 'recipe-box · cursor\nThe build finished.');
 });
 
-/* Intent, from the review: a key or a question is never handed to whatever holds the port while the service is down. */
 test('with the service stopped, whoever holds its port is told nothing', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-impostor-'));
   let connections = 0;

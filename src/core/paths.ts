@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,11 +16,29 @@ export function privateDir(path: string): string {
   return path;
 }
 
-export function writePrivate(path: string, content: string | Uint8Array): void {
-  const next = `${path}.next`;
-  writeFileSync(next, content, { mode: 0o600 });
+/** A copy beside `path`, under a name no other writer uses, so two at once cannot mix their bytes. */
+function beside(path: string, content: string | Uint8Array): string {
+  const next = `${path}.${randomUUID()}.next`;
+  writeFileSync(next, content, { mode: 0o600, flag: 'wx' });
   chmodSync(next, 0o600);
-  renameSync(next, path);
+  return next;
+}
+
+export function writePrivate(path: string, content: string | Uint8Array): void {
+  renameSync(beside(path, content), path);
+}
+
+/** Writes the file whole, or leaves the one already there: whoever was first keeps theirs. */
+export function createPrivate(path: string, content: string): void {
+  const next = beside(path, content);
+  try {
+    // Unlike a rename, a link never replaces.
+    linkSync(next, path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally {
+    rmSync(next, { force: true });
+  }
 }
 
 export function readIfPresent(path: string): string | undefined {

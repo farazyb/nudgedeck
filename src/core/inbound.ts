@@ -6,7 +6,7 @@ import type { OwnerEvent } from './extension.ts';
 import { cut } from './layout.ts';
 import type { FileRef, Origin } from './model.ts';
 import { attachment, fileName, megabytes, RECEIVE_LIMIT, targetPath, words, type Attachment } from './incoming.ts';
-import { owner, pairingState, tryPairing, type Owner } from './owner.ts';
+import { nextChoice, owner, pairingState, tryPairing, type Owner } from './owner.ts';
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
@@ -34,13 +34,15 @@ export const HELP =
 
 type Target =
   | { kind: 'reply'; replyId: number; card: number; text: string; to: number }
-  | { kind: 'write'; card: number; version: number; question: string; text: string; to: number }
+  | { kind: 'write'; card: number; version: number; question: string; text: string; to: number; order: number }
   | { kind: 'message'; source: string; text: string; to: number };
 
 interface Download {
   /** When the message arrived; names the folders, so a resumed download fills the same ones. */
   stamp: string;
   files: Attachment[];
+  /** Captions of files too large to fetch. */
+  refused: string[];
   target: Target;
 }
 
@@ -82,30 +84,32 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
   }
   if (message.media_group_id) {
     ctx.store.run(
-      'INSERT OR REPLACE INTO albums(group_id,message_id,payload,at) VALUES(?,?,?,?)',
+      'INSERT OR REPLACE INTO albums(group_id,message_id,payload,at,choice) VALUES(?,?,?,?,?)',
       message.media_group_id,
       message.message_id,
       JSON.stringify(message),
       ctx.now(),
+      nextChoice(ctx.store),
     );
     queueMicrotask(albumAt);
     return undefined;
   }
-  take(ctx, listeners, [message]);
+  take(ctx, listeners, [message], nextChoice(ctx.store));
   return undefined;
 }
 
 /** Queued in the transaction that made them the owner, so a restart cannot lose any of it. */
 function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
   const moved = previous?.chatId !== who.chatId;
-  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`);
+  // Ahead of what tools queued before the move, so a follow-up finds its question to reply to.
+  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`, { ahead: true });
   if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId });
   enqueue(ctx, 'commands', {});
   if (!moved) return;
   // A new owner has seen none of the open questions, so each is drawn and sent again, unpicked.
   for (const card of ctx.store.all<{ id: number; version: number }>("SELECT id, version FROM cards WHERE status='open' ORDER BY id")) {
     ctx.store.run('UPDATE cards SET layout=NULL, draft=? WHERE id=?', JSON.stringify(emptyDraft()), card.id);
-    enqueue(ctx, 'card', { id: card.id, version: card.version });
+    enqueue(ctx, 'card', { id: card.id, version: card.version }, { ahead: true });
   }
 }
 
@@ -148,7 +152,7 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
   if (card.status !== 'open') return { text: card.status === 'answered' ? 'Already answered.' : (card.closed_note ?? 'Closed.'), show_alert: true };
 
   return ctx.store.tx((): { text?: string; show_alert?: boolean } => {
-    if (kind === 'p') pickOption(ctx, card, Number(rest[2]), Number(rest[3]));
+    if (kind === 'p') pickOption(ctx, card, Number(rest[2]), Number(rest[3]), nextChoice(ctx.store));
     else if (kind === 'w') enqueue(ctx, 'prompt', { id, version, question: Number(rest[2]) });
     else if (kind === 'b') cancelReview(ctx, card);
     else if (kind === 'a' || kind === 'y') {
@@ -180,8 +184,8 @@ interface MessageRow {
   origin: string | null;
 }
 
-/** One message, or the messages of one album, from the owner. */
-export function take(ctx: Context, listeners: Listeners, messages: Message[]): void {
+/** One message, or the messages of one album, from the owner. `order` places it among their choices. */
+export function take(ctx: Context, listeners: Listeners, messages: Message[], order: number): void {
   const first = messages.find((m) => m.reply_to_message) ?? messages[0];
   const all = messages.flatMap((m) => attachment(m) ?? []);
   const tooBig = all.filter((f) => (f.size ?? 0) > RECEIVE_LIMIT);
@@ -190,9 +194,10 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
   const text = messages
     .filter((m) => !attachment(m))
     .map(words)
-    .concat(tooBig.map(lost))
     .filter(Boolean)
     .join('\n');
+  // Kept apart from typed words: on its own, a refused file's caption never replaces an answer.
+  const refused = tooBig.map(lost).filter(Boolean);
   const at = first.message_id;
   const stamp = ctx.now().toString(36);
 
@@ -202,7 +207,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
         replyTo: at,
       });
     }
-    if (!text && !files.length) {
+    if (!text && !files.length && !refused.length) {
       if (!tooBig.length) say(ctx, 'That kind of message cannot be passed on, so nothing was sent.', { replyTo: at });
       return;
     }
@@ -223,12 +228,12 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
         return;
       }
       const question = (JSON.parse(repliedTo!.data) as { question: string }).question;
-      finish(ctx, listeners, { stamp, files, target: { kind: 'write', card: card.id, version: card.version, question, text, to: at } });
+      finish(ctx, listeners, { stamp, files, refused, target: { kind: 'write', card: card.id, version: card.version, question, text, to: at, order } });
       return;
     }
     if (card) {
       const { id: replyId } = ctx.store.run('INSERT INTO replies(card_id,text,files,pending,at) VALUES(?,?,?,1,?)', card.id, text, '[]', ctx.now());
-      finish(ctx, listeners, { stamp, files, target: { kind: 'reply', replyId, card: card.id, text, to: at } });
+      finish(ctx, listeners, { stamp, files, refused, target: { kind: 'reply', replyId, card: card.id, text, to: at } });
       return;
     }
     if (repliedTo?.origin) {
@@ -249,7 +254,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[]): v
       say(ctx, 'No connected tool takes new messages, so this was not passed on. To answer a question, tap its buttons or reply to it.', { replyTo: at });
       return;
     }
-    finish(ctx, listeners, { stamp, files, target: { kind: 'message', source: takers[0], text, to: at } });
+    finish(ctx, listeners, { stamp, files, refused, target: { kind: 'message', source: takers[0], text, to: at } });
   });
 }
 
@@ -262,7 +267,7 @@ const CLOSED_PROMPT = 'That question no longer takes answers, so your words were
 /** Downloads first when there are files; the words are applied once every file is settled. */
 function finish(ctx: Context, listeners: Listeners, download: Download): void {
   if (download.files.length) enqueue(ctx, 'download', download, { lane: 'downloads' });
-  else apply(ctx, listeners, download.target, [], []);
+  else apply(ctx, listeners, download.target, [], download.refused);
 }
 
 /** `saved` are the files that arrived and `missed` the captions of those that did not. */
@@ -282,7 +287,9 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
       say(ctx, CLOSED_PROMPT, { replyTo: target.to });
       return;
     }
-    writeAnswer(ctx, card, target.question, text, saved);
+    if (!writeAnswer(ctx, card, target.question, text, saved, target.order)) {
+      say(ctx, 'You answered that question again since, so this was not added.', { replyTo: target.to });
+    }
     return;
   }
   if (!text && !saved.length) {
@@ -325,7 +332,7 @@ export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
     }
     work.done(() => {
       for (const text of why) say(ctx, text, { replyTo: job.target.to });
-      apply(ctx, listeners, job.target, saved, missed.map(lost).filter(Boolean));
+      apply(ctx, listeners, job.target, saved, job.refused.concat(missed.map(lost)).filter(Boolean));
     });
   }
 
