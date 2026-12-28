@@ -440,6 +440,30 @@ export async function build(input: PageInput): Promise<Geometry> {
     tree.querySelectorAll('svg,img,tr,.nd-o,.nd-tab,.nd-side,.nd-missing,hr').forEach((n) => atom(n.getBoundingClientRect()));
   }
 
+  /** The first thing drawn from `node` on: a whole picture or note, or else one line of words. */
+  const firstDrawn = (node: Node | null): DOMRect | undefined => {
+    for (let at = node; at; at = at.nextSibling) {
+      if (at instanceof Element && at.matches('img,svg,.nd-side,.nd-missing')) return at.getBoundingClientRect();
+      if (at instanceof Element) {
+        const within = firstDrawn(at.firstChild);
+        if (within) return within;
+      } else if (at.nodeType === Node.TEXT_NODE && at.textContent?.trim()) {
+        range.selectNodeContents(at);
+        return range.getClientRects()[0];
+      }
+    }
+    return undefined;
+  };
+  // A name put above something is never cut from it: apart, it reads as the name of what went before.
+  for (const tree of [document.body, ...roots]) {
+    tree.querySelectorAll('.nd-wk,.nd-tag,.nd-note,.nd-qn,.nd-caption,.nd-stack .nd-head:has(+ .nd-name)').forEach((name) => {
+      const named = firstDrawn(name.nextSibling);
+      if (!named) return;
+      const from = name.getBoundingClientRect();
+      atoms.push([from.top + window.scrollY, named.bottom + window.scrollY]);
+    });
+  }
+
   const boundaries: Geometry['boundaries'] = [];
   const top = (n: Element): number => n.getBoundingClientRect().top + window.scrollY;
   const bottom = (n: Element): number => n.getBoundingClientRect().bottom + window.scrollY;

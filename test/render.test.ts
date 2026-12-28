@@ -11,7 +11,8 @@ import { Home } from '../src/core/config.ts';
 import type { Block } from '../src/core/layout.ts';
 import type { CardSpec } from '../src/core/model.ts';
 import { installedBrowsers, launch } from '../src/core/render/browser.ts';
-import { BrowserRenderer, load } from '../src/core/render/renderer.ts';
+import { BrowserRenderer, load, SLICE_HEIGHT } from '../src/core/render/renderer.ts';
+import { cuts, slices } from '../src/core/render/slices.ts';
 import { textBlocks } from '../src/core/render/text.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-render-'));
@@ -128,6 +129,47 @@ test('a long card is cut into pictures between lines, never through one', async 
       }
     }
   }
+});
+
+test('a name put above a picture or a passage is not cut from what it names', async () => {
+  const square = `data:image/png;base64,${solid(128, 128, 128, 608).toString('base64')}`;
+  const { page, geometry } = await open({
+    origin,
+    title: 'Settings',
+    body: `<figure data-inf-compare><img src="${square}" alt="the old screen"><img src="${square}" alt="the changed screen"></figure>
+<figure data-inf-new><img src="${square}" alt="a new screen"></figure>
+<figure data-inf-demo="/x.mp4"><img src="${square}" alt="a frame"></figure>
+<figure data-inf-compare><img src="/gone.png" alt="the old list"><img src="${square}" alt="the changed list"></figure>
+<figure data-inf-wording><blockquote data-inf-before>Deploy on Friday</blockquote><blockquote data-inf-after>Deploy on Monday</blockquote></figure>
+<table><caption>Sizes on disk</caption><tr><th>Name</th><th>Size</th><th>Age</th><th>Owner</th></tr><tr><td>cache</td><td>2 GB</td><td>3 days</td><td>build</td></tr></table>`,
+    questions: [{ name: 'when', label: 'When should it ship?', kind: 'text', required: true }],
+  });
+  const names = await page.evaluate(() => {
+    const roots = [document.body, ...[...document.querySelectorAll('.nd-body > div')].map((host) => host.shadowRoot!)];
+    return roots
+      .flatMap((root) => [...root.querySelectorAll('.nd-wk, .nd-tag, .nd-note, .nd-qn, .nd-caption, .nd-stack .nd-head:has(+ .nd-name)')])
+      .map((name) => {
+        const { top, bottom } = name.getBoundingClientRect();
+        return { words: name.textContent, top: top + scrollY, bottom: bottom + scrollY };
+      });
+  });
+  await page.close();
+
+  const shown = slices(0, geometry.height, geometry.atoms, geometry.boundaries, SLICE_HEIGHT);
+  // A limit no slice can keep makes a cut at every place the drawing may be cut at all.
+  const everywhere = cuts(0, geometry.height, geometry.atoms, geometry.boundaries, 1);
+  assert.deepEqual(
+    names.map((n) => n.words),
+    ['Question 1 · required', 'Before', 'After', 'New', 'Demo recording, not playable here', 'Before', 'After', 'Now', 'Proposed', 'Sizes on disk', 'Name'],
+  );
+  for (const name of names) {
+    // What it names starts within a few pixels below it.
+    const split = everywhere.find((y) => y > name.top + 1 && y < name.bottom + 8);
+    assert.equal(split, undefined, `a cut at ${split} would part “${name.words}” from what it names`);
+  }
+  // Two tall pictures at the size the chat gets: the second name travels with the second picture.
+  const after = names.find((n) => n.words === 'After')!;
+  assert.ok(shown.some((s) => s.from <= after.top && s.to >= after.bottom + 250), JSON.stringify(shown.slice(0, 3)));
 });
 
 test('each visual part of a card is drawn in a form that reads on a phone', async () => {
