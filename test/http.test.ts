@@ -1,10 +1,27 @@
 /* Intent: the local address serves this computer only, and websites in a browser cannot use it. */
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { connect } from 'node:net';
 import { after, test } from 'node:test';
 import { world } from './helpers.ts';
 
 const LIST = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+const UPLOAD_MS = 500;
+
+/** Sends the first byte of a large body and no more, keeping the connection, until the service closes it. */
+function stall(port: number, headers: Record<string, string>): Promise<{ status: number; ms: number }> {
+  return new Promise((resolve) => {
+    const started = performance.now();
+    let answer = '';
+    const lines = Object.entries({ ...headers, 'content-length': String(5 * 1024 * 1024) }).map(([name, value]) => `${name}: ${value}`);
+    const socket = connect(port, '127.0.0.1', () => socket.write(['POST /mcp HTTP/1.1', ...lines, '', 'x'].join('\r\n')));
+    after(() => socket.destroy());
+    socket.on('data', (chunk) => (answer += chunk));
+    // A reset is one of the ways a connection is closed here; 'close' follows it.
+    socket.on('error', () => {});
+    socket.on('close', () => resolve({ status: Number(answer.split(' ')[1]), ms: performance.now() - started }));
+  });
+}
 
 function post(port: number, path: string, headers: Record<string, string>, body = LIST): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -87,23 +104,23 @@ test('a request too large is refused only once the whole of it has arrived', { t
 
 // A sender that stops halfway would otherwise hold its connection for as long as the service runs.
 test('a request that stops arriving is cut off, and a wait for an answer is not', { timeout: 10_000 }, async () => {
-  const it = await world({ uploadMs: 500 });
+  const it = await world({ uploadMs: UPLOAD_MS });
   after(() => it.close());
   const { port } = it.service;
-  const good = { host: `127.0.0.1:${port}`, authorization: `Bearer ${it.home.toolKey('claude-code')}`, accept: 'application/json, text/event-stream' };
+  const good = { host: `127.0.0.1:${port}`, authorization: `Bearer ${it.home.toolKey('claude-code')}` };
 
   // One too large, which the service is reading, and one refused for its key, which it never reads.
-  for (const headers of [good, { ...good, authorization: 'Bearer wrong' }]) {
-    const sent = request({ host: '127.0.0.1', port, path: '/mcp', method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': 5 * 1024 * 1024, ...headers } });
-    after(() => sent.destroy());
-    sent.on('error', () => {});
-    sent.on('response', (response) => response.resume());
-    const closed = new Promise((resolve) => sent.on('close', resolve));
-    sent.write('x');
-    await closed;
+  for (const [headers, status] of [[good, 408], [{ ...good, authorization: 'Bearer wrong' }, 401]] as const) {
+    const cut = await stall(port, headers);
+    assert.equal(cut.status, status);
+    // The connection is kept alive, so nothing but the limit on the upload ends it.
+    assert.ok(cut.ms >= UPLOAD_MS, `closed after ${cut.ms} ms`);
   }
 
   const agent = await it.client();
+  const started = performance.now();
   const asked = await it.call(agent, 'ask', { title: 'Why?', project: 'recipe-box', wait_seconds: 2 });
+  // Past the limit and the check after it, so a limit that counted the wait would have ended the call.
+  assert.ok(performance.now() - started >= 3 * UPLOAD_MS, 'the call did not wait');
   assert.equal(asked.status, 'waiting');
 });
