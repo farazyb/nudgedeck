@@ -66,6 +66,12 @@ export async function build(input: PageInput): Promise<Geometry> {
     shown.add(item.name);
     return image;
   };
+  // Infinitary draws a before and after pair as one split picture. Apart, each needs its name,
+  // put there before a picture that cannot be shown gives way to a note.
+  box.querySelectorAll('[data-inf-compare]').forEach((figure) => {
+    const pair = figure.querySelectorAll('img');
+    if (pair.length === 2) pair.forEach((image, i) => image.before(el('span', 'nd-wk', ['Before', 'After'][i])));
+  });
   box.querySelectorAll('img').forEach((image) => {
     const source = image.getAttribute('src') ?? '';
     const named = source.startsWith('nd:') ? input.pictures.find((p) => p.name === source.slice(3)) : undefined;

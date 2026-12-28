@@ -143,6 +143,7 @@ test('each visual part of a card is drawn in a form that reads on a phone', asyn
 <table><tr><th>Name</th><th>Size</th><th>Age</th><th>Owner</th></tr><tr><td>cache</td><td>2 GB</td><td>3 days</td><td>build</td></tr></table>
 <figure data-inf-new><img src="nd:shot" alt="the new screen"><figcaption>After</figcaption></figure>
 <figure data-inf-demo="/x.mp4"><img src="nd:shot" alt="a frame"></figure>
+<figure data-inf-compare><img src="nd:shot" alt="the old screen"><img src="nd:shot" alt="the changed screen"></figure>
 <canvas></canvas>
 <ol class="inf-gantt-rows"><li><span class="inf-plan-part-n">1</span><div>Build the importer</div><span class="inf-gantt" aria-hidden="true"><i class="inf-gantt-bar" style="inset-inline-start:0%;inline-size:50%"></i></span></li></ol>
 <p class="inf-gantt-key"><span><i class="inf-gantt-key-tick"></i>You approve here</span></p><p class="inf-gantt-note">Bars show order, not time.</p>
@@ -161,6 +162,7 @@ test('each visual part of a card is drawn in a form that reads on a phone', asyn
       added: all('ins')[0]?.textContent,
       stacked: all('table').length,
       pictures: all('img').map((i) => (i as HTMLImageElement).naturalWidth),
+      named: all('[data-inf-compare] img').map((i) => i.previousElementSibling?.textContent ?? ''),
       turned: all('.nd-side svg')[0]?.style.transform ?? '',
       bar: all('.inf-gantt-bar')[0]?.getBoundingClientRect().width ?? 0,
     };
@@ -182,7 +184,9 @@ test('each visual part of a card is drawn in a form that reads on a phone', asyn
   assert.match(text, /You approve here/);
   assert.match(text, /Bars show order, not time\./);
   assert.ok(seen.bar > 20, `the plan bar is ${seen.bar} pixels wide`);
-  assert.deepEqual(seen.pictures, [4, 4]);
+  assert.deepEqual(seen.pictures, [4, 4, 4, 4]);
+  // Infinitary draws a before and after pair as one split picture; apart on a phone, each needs its name.
+  assert.deepEqual(seen.named, ['Before', 'After']);
   assert.match(seen.turned, /rotate\(90deg\)/);
   assert.deepEqual(geometry.details.map((d) => d.summary), ['How it was checked']);
 });

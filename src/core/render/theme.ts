@@ -144,6 +144,7 @@ mark{background:var(--accent-dim);color:var(--fg-1)}
 del{color:var(--danger);background:var(--danger-dim);text-decoration:line-through}
 ins{color:var(--fg-1);background:var(--ok-dim);text-decoration:none}
 .nd-wk{display:block;font:700 12px/1.4 var(--font-sans);color:var(--fg-3);text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px}
+img+.nd-wk,img+img{margin-top:10px}
 .nd-stack{margin:0 0 14px}
 .nd-stack>div{border:1px solid var(--line-1);border-radius:10px;padding:10px 12px;margin-bottom:8px;font-size:14.5px;line-height:1.4}
 .nd-stack .nd-name{display:block;font-weight:700;color:var(--fg-1);margin-bottom:4px}
