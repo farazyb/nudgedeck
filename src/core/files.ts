@@ -127,7 +127,8 @@ export const drawingFolder = (home: Home, id: number, version: number): string =
 /** At start, removes each copy and drawing that no waiting job will use: a stopped process can leave them. */
 export function dropUnheld(ctx: Context): void {
   const held = new Set<string>();
-  for (const job of ctx.store.all<{ kind: string; payload: string }>("SELECT kind, payload FROM jobs WHERE status<>'failed' AND kind IN ('files','card')")) {
+  const waiting = "SELECT kind, payload FROM jobs WHERE status NOT IN ('failed','cancelled') AND kind IN ('files','card')";
+  for (const job of ctx.store.all<{ kind: string; payload: string }>(waiting)) {
     const payload = JSON.parse(job.payload) as { files: FileRef[]; id: number; version: number };
     if (job.kind === 'card') held.add(basename(drawingFolder(ctx.home, payload.id, payload.version)));
     else for (const file of payload.files) held.add(basename(dirname(file.path)));

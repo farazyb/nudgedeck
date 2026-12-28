@@ -91,3 +91,33 @@ test('a part Telegram will not delete loses its buttons and a reply to it still 
   it.fake.send(OWNER, { text: 'About the old picture' }, kept.id);
   await it.fake.until(() => host.card(card.id)!.replies.length, 'the reply');
 });
+
+// Intent: the approved plan keeps one working set of controls; a part that was taken back is not one.
+test('buttons still showing on a part that was taken back change nothing', async () => {
+  const it = await world({
+    renderer: {
+      ...plainRenderer,
+      async draw(card, folder, theme) {
+        const [picture, question, ...rest] = await plainRenderer.draw(card, folder, theme);
+        return [picture, question, picture, ...rest];
+      },
+    },
+  });
+  after(() => it.close());
+  it.fake.fail('sendRichMessage', 400, 'Bad Request: RICH_MESSAGE_INVALID');
+  it.fake.fail('sendPhoto', 400, 'Bad Request: PHOTO_INVALID_DIMENSIONS', 1);
+  // Telegram neither deletes the part nor lets its buttons be removed.
+  it.fake.fail('deleteMessage', 400, "Bad Request: message can't be deleted for everyone");
+  it.fake.fail('editMessageReplyMarkup', 400, "Bad Request: message can't be edited");
+  const host = it.service.core.host('test');
+  const card = host.ask(spec);
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Review and send'), 'the text form');
+  const [kept] = [...it.fake.chat.values()];
+  const old = it.fake.buttons().find((b) => b.messageId === kept.id)!;
+
+  it.fake.press(old.data, old.messageId);
+  await it.fake.until(() => it.fake.sent('answerCallbackQuery').length, 'the notice');
+
+  assert.match(it.fake.sent('answerCallbackQuery')[0].params.text, /out of date/);
+  assert.equal(it.fake.buttons().some((b) => b.text.startsWith('✓')), false);
+});

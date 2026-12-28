@@ -134,7 +134,7 @@ export function deliveryJobs(ctx: Context): Handlers {
         header: part ? label(current.data) : undefined,
         footer: last ? footer(ctx, current) : undefined,
       });
-      const message = await ctx.telegram.call<Message>(
+      const message = await work.telegram.call<Message>(
         'sendRichMessage',
         { chat_id: chat, rich_message: { blocks: shown, skip_entity_detection: true } },
         uploadsFor(card, pictureFiles(blocks)),
@@ -155,12 +155,12 @@ export function deliveryJobs(ctx: Context): Handlers {
       const keyboard = current.status === 'open' ? part.holds.flatMap((b) => rowsFor(b, current.data, current.picks, card.id, card.version, true)) : [];
       const markup = keyboard.length ? { reply_markup: { inline_keyboard: keyboard } } : {};
       const message = part.picture
-        ? await ctx.telegram.call<Message>(
+        ? await work.telegram.call<Message>(
             'sendPhoto',
             { chat_id: chat, caption: source, ...(part.picture.fileId ? { photo: part.picture.fileId } : {}), ...markup },
             part.picture.fileId ? {} : { photo: uploadsFor(card, [part.picture.file!])[part.picture.file!] },
           )
-        : await ctx.telegram.call<Message>('sendMessage', { chat_id: chat, text: part.text, link_preview_options: { is_disabled: true }, ...markup });
+        : await work.telegram.call<Message>('sendMessage', { chat_id: chat, text: part.text, link_preview_options: { is_disabled: true }, ...markup });
       const data: Sent = { part: index, mode: layout.mode, blocks: part.holds, last: index === list.length - 1 };
       if (work.current()) record(ctx, chat, message.message_id, 'card', data, card);
     }
@@ -211,7 +211,7 @@ export function deliveryJobs(ctx: Context): Handlers {
           header: data.part ? label(card.data) : undefined,
           footer: data.last ? note : undefined,
         });
-        await ctx.telegram.call('editMessageText', {
+        await work.telegram.call('editMessageText', {
           chat_id: chat,
           message_id: message.message_id,
           rich_message: { blocks: shown, skip_entity_detection: true },
@@ -219,7 +219,7 @@ export function deliveryJobs(ctx: Context): Handlers {
       } else {
         const keyboard = open ? data.blocks.flatMap((b) => rowsFor(b, card.data, card.picks, card.id, card.version, true)) : [];
         if (data.blocks.length) {
-          await ctx.telegram.call('editMessageReplyMarkup', { chat_id: chat, message_id: message.message_id, reply_markup: { inline_keyboard: keyboard } });
+          await work.telegram.call('editMessageReplyMarkup', { chat_id: chat, message_id: message.message_id, reply_markup: { inline_keyboard: keyboard } });
         }
       }
     } catch (error) {
@@ -244,13 +244,13 @@ export function deliveryJobs(ctx: Context): Handlers {
     for (const message of cardMessages(ctx, id, version)) {
       await edit(chat, message, { ...card, version }, false, note, work);
       if ((JSON.parse(message.data) as Sent).mode === 'rich' || noted.has(message.message_id) || !work.current()) continue;
-      const sent = await reply(chat, `${label(card.data)}\n${note}`, message.message_id);
+      const sent = await reply(work, chat, `${label(card.data)}\n${note}`, message.message_id);
       if (work.current()) record(ctx, chat, sent, 'retired', { of: message.message_id }, { id, version });
     }
   }
 
-  async function reply(chat: number, text: string, to: number): Promise<number> {
-    const message = await ctx.telegram.call<Message>('sendMessage', {
+  async function reply(work: Work, chat: number, text: string, to: number): Promise<number> {
+    const message = await work.telegram.call<Message>('sendMessage', {
       chat_id: chat,
       text,
       reply_parameters: { message_id: to, allow_sending_without_reply: true },
@@ -266,7 +266,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     const first = cardMessages(ctx, id, card.version)[0];
     if (!first || (JSON.parse(first.data) as Sent).mode === 'rich') return;
     const [page] = paginate(`${label(card.data)}\n${text}`, label(card.data));
-    const sent = await reply(chat, page, first.message_id);
+    const sent = await reply(work, chat, page, first.message_id);
     work.done(() => record(ctx, chat, sent, 'notice', {}, card));
   }
 
@@ -311,7 +311,7 @@ export function deliveryJobs(ctx: Context): Handlers {
   async function remove(chat: number, messageId: number, work: Work, disarm: () => Promise<void>): Promise<void> {
     if (!work.current()) return;
     try {
-      await ctx.telegram.call('deleteMessage', { chat_id: chat, message_id: messageId });
+      await work.telegram.call('deleteMessage', { chat_id: chat, message_id: messageId });
     } catch (error) {
       if (!(error instanceof TelegramError) || error.code !== 400) throw error;
       if (!/message to delete not found/.test(error.message)) {
@@ -323,9 +323,10 @@ export function deliveryJobs(ctx: Context): Handlers {
     ctx.store.run('DELETE FROM messages WHERE chat_id=? AND message_id=?', chat, messageId);
   }
 
-  async function unbutton(chat: number, messageId: number): Promise<void> {
+  async function unbutton(work: Work, chat: number, messageId: number): Promise<void> {
+    if (!work.current()) return;
     try {
-      await ctx.telegram.call('editMessageReplyMarkup', { chat_id: chat, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      await work.telegram.call('editMessageReplyMarkup', { chat_id: chat, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (error) {
       if (!unchanged(error)) throw error;
     }
@@ -343,7 +344,7 @@ export function deliveryJobs(ctx: Context): Handlers {
       for (const [i, row] of rows.entries()) {
         if (!work.current()) return;
         try {
-          await ctx.telegram.call('editMessageText', { chat_id: chat, message_id: row.message_id, text: pages[i], ...markup(i) });
+          await work.telegram.call('editMessageText', { chat_id: chat, message_id: row.message_id, text: pages[i], ...markup(i) });
         } catch (error) {
           if (!unchanged(error)) throw error;
           gone ||= !/not modified/.test((error as Error).message);
@@ -352,11 +353,11 @@ export function deliveryJobs(ctx: Context): Handlers {
       if (!gone) return;
       rows = reviewRows(card.id, card.version);
     }
-    for (const row of rows) await remove(chat, row.message_id, work, () => unbutton(chat, row.message_id));
+    for (const row of rows) await remove(chat, row.message_id, work, () => unbutton(work, chat, row.message_id));
     let to = cardMessages(ctx, card.id, card.version).at(-1)?.message_id;
     for (const [i, text] of pages.entries()) {
       if (!work.current()) return;
-      const message = await ctx.telegram.call<Message>('sendMessage', {
+      const message = await work.telegram.call<Message>('sendMessage', {
         chat_id: chat,
         text,
         ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
@@ -379,7 +380,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     }
     // Once answered, these messages are about to become the record of what was sent.
     if (card.status === 'answered') return;
-    for (const row of reviewRows(id)) await remove(chat, row.message_id, work, () => unbutton(chat, row.message_id));
+    for (const row of reviewRows(id)) await remove(chat, row.message_id, work, () => unbutton(work, chat, row.message_id));
   }
 
   /**
@@ -405,7 +406,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     for (const [i, text] of pages.entries()) {
       if (i < sent) continue;
       if (!work.current()) return;
-      const message = await ctx.telegram.call<Message>('sendMessage', {
+      const message = await work.telegram.call<Message>('sendMessage', {
         chat_id: chat,
         text,
         ...(i === pages.length - 1 ? { reply_markup: { force_reply: true, input_field_placeholder: 'Your answer' } } : {}),
@@ -424,7 +425,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     const chat = owner(ctx.store)?.chatId;
     if (!chat) return;
     const to = payload.replyTo ?? (payload.first ? under(payload.card) : undefined);
-    const message = await ctx.telegram.call<Message>('sendMessage', {
+    const message = await work.telegram.call<Message>('sendMessage', {
       chat_id: chat,
       text: payload.text,
       link_preview_options: { is_disabled: true },
@@ -443,7 +444,7 @@ export function deliveryJobs(ctx: Context): Handlers {
     if (payload.files.length === 1) {
       const file = payload.files[0];
       messages = [
-        await ctx.telegram.call<Message>(
+        await work.telegram.call<Message>(
           'sendDocument',
           // Without this Telegram may turn a video or GIF into something re-encoded.
           { chat_id: chat, caption: payload.caption, disable_content_type_detection: true, ...reply },
@@ -451,7 +452,7 @@ export function deliveryJobs(ctx: Context): Handlers {
         ),
       ];
     } else {
-      messages = await ctx.telegram.call<Message[]>(
+      messages = await work.telegram.call<Message[]>(
         'sendMediaGroup',
         {
           chat_id: chat,

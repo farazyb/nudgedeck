@@ -50,10 +50,11 @@ export class Core {
     this.options = options;
     const { home } = options;
     const store = new Store(home.database);
+    const { apiBase } = home.config();
     this.ctx = {
       home,
       store,
-      telegram: new Telegram(() => home.token() ?? '', home.config().apiBase),
+      connect: (token = home.token() ?? '') => new Telegram(token, apiBase),
       renderer: options.renderer,
       log: options.log ?? stderrLog,
       now: options.now ?? Date.now,
@@ -252,10 +253,11 @@ export class Core {
         continue;
       }
       const bot = botId(token);
+      const telegram = ctx.connect(token);
       // Each bot numbers its updates itself.
       const offset = `offset:${bot}`;
       try {
-        const updates = await ctx.telegram.call<Update[]>(
+        const updates = await telegram.call<Update[]>(
           'getUpdates',
           { offset: Number(ctx.store.meta(offset) ?? 0), timeout: seconds, allowed_updates: ['message', 'edited_message', 'callback_query'] },
           {},
@@ -264,7 +266,7 @@ export class Core {
         failures = 0;
         for (const update of updates) {
           if (this.abort.signal.aborted) return;
-          await this.handle(listeners, update, offset, bot);
+          await this.handle(listeners, telegram, update, offset, bot);
         }
       } catch (error) {
         if (this.abort.signal.aborted) return;
@@ -278,10 +280,10 @@ export class Core {
   }
 
   /** The update's effects and the note that it was read are written together, so it is acted on once. */
-  private async handle(listeners: Listeners, update: Update, offset: string, bot: string): Promise<void> {
+  private async handle(listeners: Listeners, telegram: Telegram, update: Update, offset: string, bot: string): Promise<void> {
     const { ctx } = this;
     const next = String(update.update_id + 1);
-    let after: (() => Promise<void>) | undefined;
+    let after: ReturnType<typeof handleUpdate>;
     try {
       ctx.store.tx(() => {
         // The token may have been replaced while this update was on its way; inside the transaction,
@@ -296,7 +298,7 @@ export class Core {
       ctx.store.setMeta(offset, next);
       return;
     }
-    await after?.().catch((error) => ctx.log(errorText(error)));
+    await after?.(telegram).catch((error) => ctx.log(errorText(error)));
   }
 
   private flushAlbums(listeners: Listeners, delay: number): void {

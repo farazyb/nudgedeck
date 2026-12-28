@@ -93,23 +93,20 @@ export interface Upload {
 }
 
 export class Telegram {
-  private readonly read: () => string;
+  private readonly token: string;
   private readonly base: string;
 
-  /** A function is read on every call, so a replaced token takes effect without a restart. */
-  constructor(token: string | (() => string), base = 'https://api.telegram.org') {
-    this.read = typeof token === 'string' ? () => token : token;
+  /**
+   * One client speaks for one bot. Chat ids, update offsets and file paths mean nothing to another,
+   * so work keeps the client it took along with them.
+   */
+  constructor(token: string, base = 'https://api.telegram.org') {
+    addSecret(token);
+    this.token = token;
     this.base = base.replace(/\/+$/, '');
   }
 
-  private get token(): string {
-    const token = this.read();
-    addSecret(token);
-    return token;
-  }
-
   async call<T>(method: string, params: Record<string, unknown> = {}, uploads: Record<string, Upload> = {}, signal?: AbortSignal): Promise<T> {
-    // Read before anything is awaited, so the token is the one in place when the caller decided to send.
     const url = `${this.base}/bot${this.token}/${method}`;
     let body: FormData | string;
     const headers: Record<string, string> = {};

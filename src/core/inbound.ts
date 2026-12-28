@@ -10,7 +10,7 @@ import { nextChoice, owner, pairingState, tryPairing, type Owner } from './owner
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
-import { NetworkError, type CallbackQuery, type Message, type TgFile, type Update } from './telegram.ts';
+import { NetworkError, type CallbackQuery, type Message, type Telegram, type TgFile, type Update } from './telegram.ts';
 
 /** What bridges and hooks add to the chat. */
 export interface Listeners {
@@ -49,8 +49,8 @@ interface Download {
 /** A file's own words, when the file itself did not get through. */
 const lost = (file: Attachment): string => (file.words ? `About ${fileName(file.name)}, which was not received: ${file.words}` : '');
 
-/** Returns work for after the update is committed, such as stopping a button's spinner. */
-export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void): (() => Promise<void>) | undefined {
+/** Returns work for after the update is committed, such as stopping a button's spinner, to be done by the bot that received it. */
+export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void): ((telegram: Telegram) => Promise<void>) | undefined {
   const who = owner(ctx.store);
   const isOwner = (from?: { id: number }, chat?: { id: number; type: string }): boolean =>
     Boolean(who && from && chat && from.id === who.userId && chat.id === who.chatId && chat.type === 'private');
@@ -61,8 +61,8 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
     const toast = press(ctx, query);
     // Telegram refuses a notice over 200 characters.
     if (toast.text) toast.text = cut(toast.text, 200);
-    return async () => {
-      await ctx.telegram.call('answerCallbackQuery', { callback_query_id: query.id, ...toast }).catch((error) => ctx.log(errorText(error)));
+    return async (telegram) => {
+      await telegram.call('answerCallbackQuery', { callback_query_id: query.id, ...toast }).catch((error) => ctx.log(errorText(error)));
     };
   }
 
@@ -115,16 +115,16 @@ function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
 
 /** Commands are listed for the owner's chat only, so others learn nothing from the bot's menu. */
 export function commandList(ctx: Context, listeners: Listeners): Handlers {
-  async function commands({ remove }: { remove?: number }): Promise<void> {
+  async function commands({ remove }: { remove?: number }, { telegram }: Work): Promise<void> {
     if (remove !== undefined) {
-      await ctx.telegram.call('deleteMyCommands', { scope: { type: 'chat', chat_id: remove } }).catch((error) => {
+      await telegram.call('deleteMyCommands', { scope: { type: 'chat', chat_id: remove } }).catch((error) => {
         if (retryable(error)) throw error;
       });
       return;
     }
     const who = owner(ctx.store);
     if (!who) return;
-    await ctx.telegram.call('setMyCommands', {
+    await telegram.call('setMyCommands', {
       scope: { type: 'chat', chat_id: who.chatId },
       commands: [{ command: 'help', description: 'What this bot does' }, ...listeners.describe().map((c) => ({ command: c.name, description: c.description }))],
     });
@@ -150,6 +150,8 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
   );
   if (!from || version !== card.version) return OUT_OF_DATE;
   if (card.status !== 'open') return { text: card.status === 'answered' ? 'Already answered.' : (card.closed_note ?? 'Closed.'), show_alert: true };
+  // A part that was taken back but could not be deleted may still show its buttons.
+  if (from.role !== (kind === 'b' || kind === 'y' ? 'review' : 'card')) return OUT_OF_DATE;
 
   return ctx.store.tx((): { text?: string; show_alert?: boolean } => {
     if (kind === 'p') pickOption(ctx, card, Number(rest[2]), Number(rest[3]), nextChoice(ctx.store));
@@ -320,8 +322,9 @@ export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
       const name = fileName(file.name);
       try {
         const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
-        const info = await ctx.telegram.call<TgFile & { file_path: string }>('getFile', { file_id: file.fileId });
-        const got = await ctx.telegram.download(info.file_path, target);
+        const info = await work.telegram.call<TgFile & { file_path: string }>('getFile', { file_id: file.fileId });
+        if (!work.current()) return;
+        const got = await work.telegram.download(info.file_path, target);
         if (file.size !== undefined && got.size !== file.size) throw new NetworkError('the file arrived incomplete');
         saved.push({ name, path: target, ...got, ...(file.words ? { caption: file.words } : {}) });
       } catch (error) {

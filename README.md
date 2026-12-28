@@ -53,7 +53,7 @@ A tool that connects by address instead of starting a command uses `nudgedeck co
 | `tell`      | Sends a message that needs no answer. |
 | `send_file` | Sends files from the computer to your phone, unchanged and under their own names. |
 
-A question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has the message or it is still queued, and why if it was refused.
+A question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has confirmed the message, and give the reason when it will not be tried again.
 
 A question with a default is optional unless it says otherwise, and a required question takes no default.
 

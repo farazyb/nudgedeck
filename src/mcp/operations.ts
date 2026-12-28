@@ -122,9 +122,11 @@ function result(card: CardView): Result {
 
 const DELIVERY_NOTES = {
   delivered: 'Telegram has it.',
-  queued: 'Queued for the phone, not confirmed yet. It is sent when Telegram can be reached.',
+  queued: 'Telegram has not confirmed it yet.',
 };
-const deliveryNote = (delivery: Delivery): string => (delivery.state === 'failed' ? `Not delivered. ${delivery.reason}` : DELIVERY_NOTES[delivery.state]);
+// What is unconfirmed may still have arrived, and so may the earlier parts of a long send.
+const deliveryNote = (delivery: Delivery): string =>
+  delivery.state === 'failed' ? `Telegram has not confirmed all of it. ${delivery.reason}` : DELIVERY_NOTES[delivery.state];
 
 /** The tools' work. `tool` is who is calling; it sees only its own questions. */
 export function operations(host: Host) {
@@ -181,7 +183,7 @@ export function operations(host: Host) {
         files: out.sent.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
         refused: out.refused,
         delivery: delivery.state,
-        note: deliveryNote(delivery),
+        note: out.sent.length ? deliveryNote(delivery) : 'Not delivered. None of the files could be sent.',
       };
     },
   };

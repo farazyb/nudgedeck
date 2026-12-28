@@ -45,9 +45,9 @@ const UNCONFIRMED = 'NudgeDeck was disconnected while this was being sent, so it
 
 /** Forgets the bot and its owner. Open questions close, since nobody can answer them. */
 export async function disconnect(home: Home, store: Store): Promise<void> {
-  const token = home.token();
-  const who = owner(store);
-  store.tx(() => {
+  const { token, who } = store.tx(() => {
+    // Read together, so the old bot is never paired with a chat that belongs to a new one.
+    const was = { token: home.token(), who: owner(store) };
     forgetOwner(store);
     // Kept as failures rather than deleted, so whoever waits on one does not read it as delivered.
     // A request already with Telegram may still arrive, so it is not called unsent until it settles.
@@ -55,6 +55,7 @@ export async function disconnect(home: Home, store: Store): Promise<void> {
     store.run("UPDATE jobs SET status='failed', error=? WHERE status='pending'", DISCONNECTED);
     store.setMeta('disconnects', String(disconnects(store) + 1));
     store.run("UPDATE cards SET status='closed', closed_note='NudgeDeck was disconnected before this was answered.' WHERE status='open'");
+    return was;
   });
   home.forgetToken();
   for (const job of store.all<{ payload: string }>("SELECT payload FROM jobs WHERE kind='files' AND status='failed'")) {

@@ -1,7 +1,9 @@
 import type { Context } from './context.ts';
+import { dropStaged } from './files.ts';
+import type { FileRef } from './model.ts';
 import { generation } from './owner.ts';
 import { errorText } from './redact.ts';
-import { NetworkError, TelegramError } from './telegram.ts';
+import { NetworkError, TelegramError, type Telegram } from './telegram.ts';
 
 export type Lane = 'chat' | 'downloads';
 
@@ -22,6 +24,8 @@ export function enqueue(ctx: Context, kind: string, payload: object, options: { 
 /** One run of a queued job. */
 export interface Work {
   id: number;
+  /** The bot the job was claimed for; every request it makes goes through this one. */
+  telegram: Telegram;
   /** False once the bot or its owner changed after the run began: what it holds belongs to the old chat. */
   current(): boolean;
   /**
@@ -85,7 +89,7 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
    * Chooses the next job and marks it running in one transaction, so another process cannot
    * disconnect or change the owner in between and have the job revived.
    */
-  const claim = (): { job?: Job; begun?: number; wait?: number } =>
+  const claim = (): { job?: Job; begun?: number; telegram?: Telegram; wait?: number } =>
     ctx.store.tx(() => {
       // Without a bot and an owner there is nowhere to send; the work waits.
       if (!ready()) return { wait: 1000 };
@@ -93,13 +97,15 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
       if (!job) return {};
       if (job.not_before > ctx.now()) return { wait: job.not_before - ctx.now() };
       ctx.store.run("UPDATE jobs SET status='sending' WHERE id=?", job.id);
-      return { job, begun: generation(ctx.store) };
+      // Another bot's token is saved only after the owner is forgotten, so the one read here fits this owner.
+      return { job, begun: generation(ctx.store), telegram: ctx.connect() };
     });
 
-  const run = async (job: Job, begun: number): Promise<void> => {
+  const run = async (job: Job, begun: number, telegram: Telegram): Promise<void> => {
     const current = (): boolean => generation(ctx.store) === begun;
     const work: Work = {
       id: job.id,
+      telegram,
       current,
       done: (effects) =>
         ctx.store.tx(() => {
@@ -136,18 +142,20 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
       if (settled) ctx.log(`${job.kind} ${retry ? 'will be tried again' : 'failed'}: ${errorText(error)}`);
     }
     // Still cancelled means nothing confirmed it: its reason already says that it may have arrived.
-    ctx.store.run("UPDATE jobs SET status='failed' WHERE id=? AND status='cancelled'", job.id);
+    const given = ctx.store.run("UPDATE jobs SET status='failed' WHERE id=? AND status='cancelled'", job.id);
+    // Nothing reads its copies of files any more, and it is not tried again.
+    if (given.changes) dropStaged((JSON.parse(job.payload) as { files?: FileRef[] }).files ?? []);
   };
 
   const loop = (async () => {
     while (!stopped) {
       again = false;
-      const { job, begun, wait } = claim();
+      const { job, begun, telegram, wait } = claim();
       if (!job) {
         if (!again) await sleep(wait);
         continue;
       }
-      await run(job, begun!);
+      await run(job, begun!, telegram!);
       ctx.signal.emit('settled');
     }
   })();

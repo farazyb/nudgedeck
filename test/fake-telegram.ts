@@ -17,6 +17,8 @@ export const STRANGER: User = { id: 2000002, first_name: 'Alex', is_bot: false }
 
 export interface Call {
   method: string;
+  /** Which bot asked: the number its token starts with, which is not secret. */
+  bot: string;
   params: Record<string, any>;
   files: Record<string, { name: string; bytes: Buffer }>;
 }
@@ -152,7 +154,7 @@ export class FakeTelegram {
       response.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     };
     if (!this.tokens.has(token)) return answer(401, { ok: false, error_code: 401, description: 'Unauthorized' });
-    const call: Call = { method, params: {}, files: {} };
+    const call: Call = { method, bot: token.split(':')[0], params: {}, files: {} };
     const type = request.headers['content-type'] ?? '';
     const web = new Request(url, { method: 'POST', headers: { 'content-type': type }, body: Readable.toWeb(request) as ReadableStream, duplex: 'half' } as RequestInit);
     if (type.startsWith('multipart/')) {

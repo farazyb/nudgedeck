@@ -18,7 +18,8 @@ export interface Renderer {
 export interface Context {
   home: Home;
   store: Store;
-  telegram: Telegram;
+  /** A client for one bot: the token given, or the one saved now. */
+  connect: (token?: string) => Telegram;
   renderer: Renderer;
   log: Log;
   now: () => number;
