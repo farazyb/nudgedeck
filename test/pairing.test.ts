@@ -53,24 +53,41 @@ test('the right code works after four wrong tries and fails after five', () => {
   }
 });
 
+test('queued messages from before a code leave all five tries for the new owner', () => {
+  const store = new Store(':memory:');
+  try {
+    const createdAt = NOW + 250;
+    const { code } = startPairing(store, createdAt);
+    for (let i = 0; i < 5; i++) {
+      tryPairing(store, { ...from(OWNER, 'Hi'), message_id: i + 1, date: NOW / 1000 - 1 }, createdAt);
+    }
+    assert.deepEqual(pairingState(store, createdAt), { state: 'waiting', tries: 5 });
+    // Telegram dates a message in the creation second the same way, even after the code is shown.
+    assert.equal(tryPairing(store, { ...from(OWNER, code), message_id: 6 }, createdAt + 500)?.userId, OWNER.id);
+  } finally {
+    store.close();
+  }
+});
+
 test('over Telegram, an expired code and a guessed-out code get no answer at all', async () => {
-  let clock = Date.now();
+  let clock = NOW;
   const it = await world({ paired: false, now: () => clock });
   after(() => it.close());
   const { store } = it.service.core.ctx;
+  const send = (user: User, text: string) => it.fake.send(user, { text, date: clock / 1000 });
   const expired = startPairing(store, clock).code;
   clock += TEN_MINUTES + 1000;
-  it.fake.send(OWNER, { text: expired });
+  send(OWNER, expired);
   // Read before the next code exists, or it would only count as a wrong guess at that one.
   await it.fake.until(() => store.meta('offset:7204315566') === '5001', 'the expired code to be read');
   assert.equal(owner(store), undefined);
   const guessed = startPairing(store, clock).code;
-  for (let i = 0; i < 5; i++) it.fake.send(STRANGER, { text: `WRNG-000${i}` });
-  it.fake.send(OWNER, { text: guessed });
+  for (let i = 0; i < 5; i++) send(STRANGER, `WRNG-000${i}`);
+  send(OWNER, guessed);
   await it.fake.until(() => store.meta('offset:7204315566') === '5007', 'the guesses to be read');
   assert.equal(owner(store), undefined);
   const last = startPairing(store, clock).code;
-  it.fake.send(OWNER, { text: last });
+  send(OWNER, last);
   await it.fake.until(() => it.fake.sent('setMyCommands').length, 'the welcome');
   assert.deepEqual(it.fake.calls.map((c) => [c.method, c.params.chat_id ?? c.params.scope?.chat_id]), [
     ['sendMessage', OWNER.id],
