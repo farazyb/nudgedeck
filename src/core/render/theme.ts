@@ -97,6 +97,7 @@ body{width:${WIDTH}px;background:var(--page);color:var(--fg-2);font:400 16px/1.5
 p,ul,ol,figure,table,dl,pre,blockquote{margin:0 0 14px}
 figure{margin-inline:0}
 a{color:inherit;text-decoration-color:var(--idle)}
+button{appearance:none;max-inline-size:100%;overflow-wrap:anywhere;font:600 14px/1.35 var(--font-sans);color:var(--fg-1);background:var(--surface);border:1px solid var(--line-1);border-radius:var(--radius-sm);padding:4px 10px}
 b,strong{color:var(--fg-1);font-weight:650}
 h1,h2,h3,h4,h5{font-family:'ND Display','ND Persian',system-ui,sans-serif;color:var(--fg-1);text-wrap:balance}
 #doc>h1.nd-title{font-size:28px;line-height:1.13;font-weight:750;letter-spacing:-.022em;margin:0 0 16px}

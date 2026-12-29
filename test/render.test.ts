@@ -14,6 +14,7 @@ import { installedBrowsers, launch } from '../src/core/render/browser.ts';
 import { BrowserRenderer, load, SLICE_HEIGHT } from '../src/core/render/renderer.ts';
 import { cuts, slices } from '../src/core/render/slices.ts';
 import { textBlocks } from '../src/core/render/text.ts';
+import { THEMES } from '../src/core/render/theme.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-render-'));
 const renderer = new BrowserRenderer(new Home(folder));
@@ -105,6 +106,46 @@ test('card content reaches no network and no file', async (t) => {
   assert.ok(drawn > 1000, `${drawn} pixels of the control`);
   assert.match(text, /Picture not shown: remote/);
   assert.match(text, /Picture not shown: local/);
+});
+
+test('a card-body button uses the chosen theme unless the card styles it', async (t) => {
+  const rgb = (hex: string): string => `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(', ')})`;
+  for (const theme of ['light', 'dark'] as const) {
+    await t.test(theme, async () => {
+      const page = await browser.newPage();
+      try {
+        await load(page, {
+          origin,
+          title: 'Import recipes',
+          body: '<style>button.custom{background-color:var(--accent)}</style><p><button>See the plan</button> <button class="custom">Show details</button></p>',
+        }, theme);
+        const seen = await page.evaluate(() => {
+          const buttons = document.querySelector('.nd-body > div')!.shadowRoot!.querySelectorAll('button');
+          const plain = getComputedStyle(buttons[0]);
+          const custom = getComputedStyle(buttons[1]);
+          return {
+            appearance: plain.appearance,
+            background: plain.backgroundColor,
+            color: plain.color,
+            border: plain.borderTopColor,
+            usesCardFont: plain.fontFamily === getComputedStyle(document.body).fontFamily,
+            customBackground: custom.backgroundColor,
+          };
+        });
+        const palette = THEMES[theme];
+        assert.deepEqual(seen, {
+          appearance: 'none',
+          background: rgb(palette.surface),
+          color: rgb(palette.fg1),
+          border: rgb(palette.line),
+          usesCardFont: true,
+          customBackground: rgb(palette.accent),
+        });
+      } finally {
+        await page.close();
+      }
+    });
+  }
 });
 
 test('a long card is cut into pictures between lines, never through one', async () => {
