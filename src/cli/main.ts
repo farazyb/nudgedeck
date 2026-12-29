@@ -1,5 +1,6 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { disconnect } from '../core/account.ts';
@@ -8,6 +9,8 @@ import { owner } from '../core/owner.ts';
 import { defaultHome } from '../core/paths.ts';
 import { errorText } from '../core/redact.ts';
 import { Store } from '../core/store.ts';
+import { runNativeHook, setCodexMode } from '../hooks/client.ts';
+import { findTool, installClaude, installCodex } from '../hooks/setup.ts';
 import { runStdio } from '../mcp/stdio.ts';
 import { installAutostart, removeAutostart } from './autostart.ts';
 import { Prompt } from './prompt.ts';
@@ -19,6 +22,7 @@ const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, thro
   nudgedeck setup          set up your bot, the look and your tools
   nudgedeck start          run the service
   nudgedeck mcp <name>     the MCP server your tool starts (stdio), under that name
+  nudgedeck away | here    choose where Codex asks for approvals
   nudgedeck status         what is set up and running
   nudgedeck connect [name] how to connect your tools; with a name, by address
   nudgedeck theme <light|dark>
@@ -55,6 +59,19 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   await chooseBrowser(prompt, home);
   await chooseLocalApi(prompt, home);
   prompt.say();
+  const claude = findTool('claude-code');
+  if (claude && await prompt.yes('Install the NudgeDeck plugin for Claude Code?', false)) {
+    try {
+      installClaude(home, join(home.dir, 'claude-launch'), claude);
+      prompt.say('NudgeDeck is installed for Claude Code. Start a new Claude Code session to use it.');
+    } catch (error) { prompt.say(errorText(error).split('\n')[0]); }
+  }
+  if (findTool('codex') && await prompt.yes('Install the NudgeDeck approval hook for Codex?', false)) {
+    try {
+      installCodex(home);
+      prompt.say('In Codex, open /hooks and review and trust the NudgeDeck hook. Approvals stay on the computer until you choose away.');
+    } catch (error) { prompt.say(errorText(error).split('\n')[0]); }
+  }
   prompt.say(connectHelp(home));
   prompt.say();
   if (await prompt.yes('Start NudgeDeck automatically when you log in?', true)) {
@@ -73,7 +90,14 @@ async function main(args: string[]): Promise<void> {
   const [command, argument] = args;
   if (!command || command === 'help' || command === '--help') return void process.stdout.write(`${HELP}\n`);
   if (command === '--version') return void process.stdout.write(`${VERSION}\n`);
+  if (command === 'hook') {
+    try {
+      if (argument === 'claude-code' || argument === 'codex') await runNativeHook(new Home(defaultHome()), argument);
+    } catch { /* Hooks give no decision if the local service home cannot be used. */ }
+    return;
+  }
   const home = new Home(defaultHome());
+  if (command === 'away' || command === 'here') return void process.stdout.write(`${await setCodexMode(home, command)}\n`);
 
   if (command === 'mcp') {
     if (!argument) throw new Error('Say which tool this is, for example "nudgedeck mcp claude-code".');

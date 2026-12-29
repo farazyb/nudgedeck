@@ -167,7 +167,7 @@ export function connectHelp(home: Home): string {
   return `Connect your AI tools to NudgeDeck. The name after "mcp" is what the chat shows, and a tool
 reads only the questions asked under its own name.
 
-  Claude Code:  claude mcp add --scope user nudgedeck -- nudgedeck mcp claude-code
+  Claude Code without the plugin: claude mcp add --scope user nudgedeck -- nudgedeck mcp claude-code
   Codex:        codex mcp add nudgedeck -- nudgedeck mcp codex
   Cursor and others, in their MCP settings:
     { "mcpServers": { "nudgedeck": { "command": "nudgedeck", "args": ["mcp", "cursor"] } } }

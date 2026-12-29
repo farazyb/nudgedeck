@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "nudgedeck": { "type": "stdio", "command": "nudgedeck", "args": ["mcp", "claude-code"] }
+  }
+}

@@ -46,6 +46,8 @@ export interface Host {
   revise(id: number, spec: CardSpec): CardView;
   /** Takes the card's buttons away, saying why. For answers given elsewhere. */
   close(id: number, note: string): void;
+  /** IDs of open cards owned by this extension, for recovery after a restart. */
+  openCards(): number[];
   card(id: number): CardView | undefined;
   /** Resolves when the card changes, the time runs out or the signal aborts. */
   changed(id: number, milliseconds: number, signal?: AbortSignal): Promise<void>;

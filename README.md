@@ -29,7 +29,7 @@ Use a bot made for NudgeDeck only. Telegram lets one program listen to a bot.
 
 ## Connect your tools
 
-Setup prints these, and `nudgedeck connect` prints them again.
+Setup offers a Claude Code plugin and a Codex approval hook when it finds those programs. The Claude Code plugin already connects MCP and includes a short skill. For Codex, or Claude Code without the plugin, use the commands below. `nudgedeck connect` prints them again.
 
 ```sh
 claude mcp add --scope user nudgedeck -- nudgedeck mcp claude-code
@@ -53,9 +53,27 @@ A tool that connects by address instead of starting a command uses `nudgedeck co
 | `tell`      | Sends a message that needs no answer. |
 | `send_file` | Sends files from the computer to your phone, unchanged and under their own names. |
 
-A question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has confirmed the message, and give the reason when it will not be tried again.
+An MCP question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has confirmed the message, and give the reason when it will not be tried again.
 
 A question with a default is optional unless it says otherwise, and a required question takes no default.
+
+## Native questions and approvals
+
+- **Claude Code:** Its multiple-choice questions and permission requests can appear in Telegram while its normal prompt remains usable. If you answer in Claude Code, NudgeDeck closes the Telegram card when it learns the prompt ended. For a long-running command approved on the computer, that can be as late as command completion. **Always allow** appears only for allow rules Claude Code suggests saving, and requires a second tap. NudgeDeck does not change permission modes. Specialized prompts such as leaving plan mode stay on the computer.
+- **Codex:** In a new Codex session, open `/hooks` to review and trust the NudgeDeck hook. NudgeDeck starts in **here** mode: approvals appear only on the computer. Send `/away` in Telegram, or run `nudgedeck away`, to receive supported approvals in Telegram. Codex waits on the hook before offering its computer prompt. `/here` or `nudgedeck here` releases pending requests back to Codex without a decision. Codex's native questions cannot be answered through this hook; ask the agent to use the NudgeDeck MCP `ask` tool instead.
+
+A native hook waits up to one hour. If it gets no answer, times out, or loses the service, NudgeDeck returns no decision; the tool's normal approval flow and policies apply. MCP questions have a separate, durable lifecycle. Native permission cards can include command arguments; keep secrets out of those arguments if you use the hooks.
+
+| Tool | NudgeDeck MCP | Native prompts in NudgeDeck | What the upstream interface exposes |
+| --- | --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/hooks#permissionrequest) | Yes | Multiple-choice questions and permissions | `PermissionRequest` can supply question answers or a permission decision. |
+| [Codex](https://developers.openai.com/codex/hooks#permissionrequest) | Yes | Supported approvals in away mode; not native questions | `PermissionRequest` can allow, deny, or leave the request to Codex. |
+| [Cursor](https://cursor.com/docs/agent/hooks) | Yes | Not connected | Pre-execution hooks can intervene in shell and MCP calls. They do not provide a NudgeDeck channel for native questions. |
+| [Gemini CLI](https://geminicli.com/docs/hooks/reference/) | Yes | Not connected | `BeforeTool` can intervene before tool execution. NudgeDeck does not answer Gemini CLI's own prompts. |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) | Yes | Not connected | `permissionRequest` can approve or deny an existing permission request. NudgeDeck does not implement that hook or answer Copilot's own questions. |
+| [OpenCode](https://opencode.ai/docs/server/) | Yes | Not connected | Its server API exposes permission replies. NudgeDeck does not connect to that API. |
+
+An MCP connection can answer a question the tool chooses to ask, but it does not remotely start a turn in the tool.
 
 ## On the phone
 
@@ -108,6 +126,7 @@ verified with a loopback Bot API stand-in, not against real Telegram.
 | --- | --- |
 | `nudgedeck setup` | set up the bot, the look and your tools |
 | `nudgedeck start` | run the service |
+| `nudgedeck away` or `here` | choose where Codex asks for approvals |
 | `nudgedeck status` | what is set up and running |
 | `nudgedeck connect [name]` | how to connect your tools; with a name, by address |
 | `nudgedeck theme light` or `dark` | how questions are drawn |
