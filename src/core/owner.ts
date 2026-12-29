@@ -4,6 +4,7 @@ import type { Message } from './telegram.ts';
 
 export const CODE_MINUTES = 10;
 export const CODE_TRIES = 5;
+const CODE_LIFETIME_MS = CODE_MINUTES * 60_000;
 /** No 0, O, 1 or I, which are easy to misread from a terminal. */
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -64,7 +65,7 @@ const digest = (code: string): string => createHash('sha256').update(clean(code)
 /** A new code replaces any earlier one. The current owner, if any, stays until the new code is used. */
 export function startPairing(store: Store, now: number): { code: string; expiresAt: number } {
   const raw = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
-  const expiresAt = now + CODE_MINUTES * 60_000;
+  const expiresAt = now + CODE_LIFETIME_MS;
   const pairing: Pairing = { hash: digest(raw), expiresAt, tries: CODE_TRIES, state: 'waiting' };
   store.setMeta('pairing', JSON.stringify(pairing));
   return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt };
@@ -90,6 +91,8 @@ export function tryPairing(store: Store, message: Message, now: number): Owner |
   return store.tx(() => {
     const pairing = read(store);
     if (!pairing || pairing.state !== 'waiting' || now > pairing.expiresAt) return undefined;
+    // Telegram dates messages in whole seconds. A message in the code's creation second may be new.
+    if (message.date < Math.floor((pairing.expiresAt - CODE_LIFETIME_MS) / 1000)) return undefined;
     if (!message.from || message.from.is_bot || message.chat.type !== 'private' || message.chat.id !== message.from.id) return undefined;
     const text = message.text?.trim();
     // Opening a bot sends a bare /start; that is not a guess.

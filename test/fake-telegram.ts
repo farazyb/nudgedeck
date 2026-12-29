@@ -68,7 +68,7 @@ export class FakeTelegram {
     this.push({
       message: {
         message_id,
-        date: 1798400000,
+        date: Math.floor(Date.now() / 1000),
         from,
         chat: { id: from.id, type: 'private' },
         ...content,
