@@ -34,7 +34,7 @@ export const HELP =
   'Tap the buttons under a question, then check your answers and send them. Reply to a question to add words or files to it.';
 
 type Target =
-  | { kind: 'reply'; replyId: number; card: number; text: string; to: number }
+  | { kind: 'reply'; replyId: number; card: number; version: number; text: string; to: number }
   | { kind: 'write'; card: number; version: number; question: string; text: string; to: number; order: number }
   | { kind: 'message'; source: string; text: string; to: number };
 
@@ -165,7 +165,7 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
           : confirmAction(ctx, card, Number(rest[2]), Number(rest[3]), rest[4] === 'd' ? 'danger' : 'check');
       if (result === 'answered') {
         emitAnswer(ctx, card);
-        return { text: 'Sent.' };
+        return { text: card.data.externalAnswer ? 'Submitted for delivery.' : 'Sent.' };
       }
       if (result === 'changed') return { text: 'Your picks changed. Check them again.' };
       if (result === 'missing') return { text: 'A required question has no answer yet.', show_alert: true };
@@ -237,7 +237,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
     }
     if (card) {
       const { id: replyId } = ctx.store.run('INSERT INTO replies(card_id,text,files,pending,at) VALUES(?,?,?,1,?)', card.id, text, '[]', ctx.now());
-      finish(ctx, listeners, { stamp, files, refused, target: { kind: 'reply', replyId, card: card.id, text, to: at } });
+      finish(ctx, listeners, { stamp, files, refused, target: { kind: 'reply', replyId, card: card.id, version: repliedTo!.version!, text, to: at } });
       return;
     }
     if (repliedTo?.origin) {
@@ -279,7 +279,7 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
   const plain = target.text;
   const text = [plain, ...saved.map((f) => f.caption), ...missed].filter(Boolean).join('\n');
   if (target.kind === 'message') {
-    if (text || saved.length) emit(ctx, target.source, { kind: 'message', text, files: saved });
+    if (text || saved.length) emit(ctx, target.source, { kind: 'message', text, files: saved, messageId: target.to });
     return Boolean(text || saved.length);
   }
   const card = loadCard(ctx, target.card);
@@ -305,7 +305,7 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
   changed(ctx, card.id);
   if (card.source !== 'mcp' && listeners.hears(card.source)) {
     const now = view(ctx, card);
-    emit(ctx, card.source, { kind: 'reply', card: now, reply: now.replies.find((r) => r.id === target.replyId)! });
+    emit(ctx, card.source, { kind: 'reply', card: now, reply: now.replies.find((r) => r.id === target.replyId)!, shownVersion: target.version });
   } else {
     say(ctx, `Kept for ${card.data.origin.tool}. It sees this when it next checks question ${card.id}.`, {
       replyTo: target.to,

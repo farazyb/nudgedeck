@@ -1,4 +1,4 @@
-/* Intent: setup takes a new person's bot token without showing it, and makes them its owner only after they send the code from this computer. */
+/* Setup intent: pair with a private token and let the owner decide separately whether to connect Infinitary and start at login. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -12,12 +12,16 @@ import { owner } from '../src/core/owner.ts';
 import { Store } from '../src/core/store.ts';
 import { FakeTelegram, OWNER, TOKEN } from './fake-telegram.ts';
 
-test('setup walks a new person from their token to owning the bot, without showing the token', async (t) => {
+test('setup pairs without showing the token and never calls Infinitary when the owner declines', async (t) => {
   const fake = await FakeTelegram.start();
   const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-setup-'));
   const home = new Home(dir);
   home.saveConfig({ apiBase: fake.url, port: 0 });
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', 'setup'], { env: { ...process.env, NUDGEDECK_HOME: dir } });
+  const commandRan = join(dir, 'command-ran');
+  writeFileSync(join(dir, 'infinitary-axi'), `#!/bin/sh\ntouch '${commandRan}'\n`, { mode: 0o700 });
+  const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', 'setup'], {
+    env: { ...process.env, NUDGEDECK_HOME: dir, PATH: `${dir}:${process.env.PATH}` },
+  });
   t.after(async () => {
     child.kill();
     await fake.stop();
@@ -39,7 +43,7 @@ test('setup walks a new person from their token to owning the bot, without showi
   await shows(/light or dark\?/, 'the look question');
   child.stdin.write('dark\n');
   // Available browsers and agent tools differ across runners. Decline any optional installs.
-  const optional = /Download a small Chromium[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\? \[y\/N\]|Start NudgeDeck automatically when you log in\?/;
+  const optional = /Download a small Chromium[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\? \[y\/N\]|Connect your Infinitary cards[^?]*\?|Start NudgeDeck automatically when you log in\?/;
   let previous = 0;
   for (;;) {
     await fake.until(() => optional.test(screen.slice(previous)), 'an optional install or autostart question');
@@ -51,6 +55,8 @@ test('setup walks a new person from their token to owning the bot, without showi
   }
   assert.equal(await ended, 0, screen);
   assert.match(screen, /Use Telegram’s local Bot API server\? \[y\/N\]/);
+  assert.match(screen, /Connect your Infinitary cards/);
+  assert.equal(existsSync(commandRan), false, 'setup called the owner command even though the bridge was declined');
 
   assert.ok(!screen.includes(TOKEN.split(':')[1]), 'the token was shown');
   assert.match(screen, /not end-to-end encrypted[\s\S]*Bot token:/);

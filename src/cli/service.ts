@@ -11,6 +11,7 @@ import { owner } from '../core/owner.ts';
 import { stderrLog, type Log } from '../core/redact.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
 import { nativeHooks } from '../hooks/service.ts';
+import { configuredBridge } from '../infinitary/setup.ts';
 import { mcpExtension } from '../mcp/http.ts';
 
 const PACKAGE = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string; private?: boolean };
@@ -45,11 +46,12 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
   try {
     api = await botApi(home, log);
     const activeApi = api;
+    const bridge = await configuredBridge(home);
     core = new Core({
       home,
       connect: api.connect,
       renderer: options.renderer ?? new BrowserRenderer(home),
-      extensions: [mcpExtension(VERSION), nativeHooks(options.hookWaitMs), ...(options.extensions ?? [])],
+      extensions: [mcpExtension(VERSION), nativeHooks(options.hookWaitMs), ...(bridge ? [bridge] : []), ...(options.extensions ?? [])],
       log,
       pollSeconds: options.pollSeconds,
       now: options.now,

@@ -51,11 +51,12 @@ export function resolve(spec: CardSpec, draft: Draft, action: Action): Resolved 
   const missing: Question[] = [];
   let danger = action.danger === true;
   for (const q of spec.questions ?? []) {
-    const values = (own(draft.picks, q.name) ?? []).filter((v) => q.options?.some((o) => o.value === v));
+    const selected = own(draft.picks, q.name);
+    const values = (selected ?? []).filter((v) => q.options?.some((o) => o.value === v));
     const written = own(draft.written, q.name);
     if (values.length || written) {
       fields[q.name] = { values, ...(written ? { text: written.text, files: written.files } : {}) };
-    } else if (!q.required && q.default?.length) {
+    } else if (!q.required && q.default?.length && !(q.kind === 'many' && selected)) {
       fields[q.name] = q.kind === 'text' ? { values: [], text: q.default.join('\n'), defaulted: true } : { values: q.default, defaulted: true };
     } else {
       fields[q.name] = { values: [] };

@@ -92,7 +92,7 @@ export function footer(ctx: Context, card: LoadedCard): string | undefined {
   // Nothing confirms that the answer arrived, so the note says only what was done with it.
   return card.delivered_at
     ? `${when} Sent back to ${tool} at ${clock(card.delivered_at)}.`
-    : `${when} ${tool} gets it when it checks question ${card.id}.`;
+    : card.data.externalAnswer ? `${when} The confirmation from ${tool} appears below.` : `${when} ${tool} gets it when it checks question ${card.id}.`;
 }
 
 export function deliveryJobs(ctx: Context): Handlers {

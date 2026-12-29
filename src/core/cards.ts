@@ -144,7 +144,7 @@ function receipt(card: LoadedCard, answer: Answer): Receipt {
     return words ? [`${i + 1}. ${words}${field.defaulted ? ' (default)' : ''}`] : [];
   });
   const action = actionsOf(card.data).find((a) => a.id === answer.action);
-  const head = `Sent at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
+  const head = `${card.data.externalAnswer ? 'Submitted' : 'Sent'} at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
   const source = label(card.data);
   return { id: card.id, version: card.version, source, text: [head, `${source}: ${card.data.title}`, ...lines].join('\n') };
 }

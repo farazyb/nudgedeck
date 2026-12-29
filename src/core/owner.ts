@@ -51,7 +51,10 @@ export function nextChoice(store: Store): number {
  */
 export function handOver(store: Store): void {
   store.tx(() => {
-    store.run("DELETE FROM jobs WHERE NOT (kind='files' OR (kind='text' AND json_extract(payload,'$.origin') IS NOT NULL))");
+    store.run(`DELETE FROM jobs WHERE json_extract(payload,'$.ownerSession') IS NOT NULL
+      OR NOT (kind='files' OR (kind='text' AND json_extract(payload,'$.origin') IS NOT NULL))`);
+    store.run("DELETE FROM events WHERE 'owner-extension:' || source IN (SELECT key FROM meta)");
+    store.run("UPDATE cards SET status='closed' WHERE status='open' AND 'owner-extension:' || source IN (SELECT key FROM meta)");
     store.run('DELETE FROM albums');
     store.run('DELETE FROM messages');
     store.run('DELETE FROM replies WHERE pending=1');
