@@ -1,0 +1,371 @@
+import { insertCard, reviseCard, closeCard } from './cards.ts';
+import type { Home } from './config.ts';
+import { loadCard, newSignal, view, label, type Context, type Renderer } from './context.ts';
+import { deliveryFailed, deliveryJobs, markReturned } from './deliver.ts';
+import type { Delivery, Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
+import { dropPictures, dropUnheld, keepPictures, sendFiles } from './files.ts';
+import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
+import type { CardSpec, CardView } from './model.ts';
+import { botId } from './account.ts';
+import { createHash } from 'node:crypto';
+import { owner, disconnects } from './owner.ts';
+import { enqueue, runLane } from './queue.ts';
+import { errorText, stderrLog, type Log } from './redact.ts';
+import { say } from './say.ts';
+import { Store } from './store.ts';
+import { Telegram, TelegramError, type Message, type Update } from './telegram.ts';
+
+export interface CoreOptions {
+  home: Home;
+  renderer: Renderer;
+  extensions?: Extension[];
+  log?: Log;
+  now?: () => number;
+  /** How long one request for updates waits. */
+  pollSeconds?: number;
+}
+
+export const NOT_SET_UP = 'NudgeDeck has no Telegram owner yet. Run "nudgedeck setup" on the computer running it.';
+
+/** Telegram delivers the items of an album one by one; this long without another ends it. */
+const ALBUM_QUIET = 1500;
+
+interface Listener {
+  handler: (event: OwnerEvent) => Promise<void>;
+  messages: boolean;
+}
+
+export class Core {
+  readonly ctx: Context;
+  readonly routes = new Map<string, Route>();
+  private readonly options: CoreOptions;
+  private readonly listening = new Map<string, Listener>();
+  private readonly commands = new Map<string, { description: string; handler: (argument: string) => Promise<string | void> }>();
+  private readonly abort = new AbortController();
+  private running: { stop(): Promise<void> }[] = [];
+  private loops: Promise<void>[] = [];
+  private albumTimer?: NodeJS.Timeout;
+
+  constructor(options: CoreOptions) {
+    this.options = options;
+    const { home } = options;
+    const store = new Store(home.database);
+    const { apiBase } = home.config();
+    this.ctx = {
+      home,
+      store,
+      connect: (token = home.token() ?? '') => new Telegram(token, apiBase),
+      renderer: options.renderer,
+      log: options.log ?? stderrLog,
+      now: options.now ?? Date.now,
+      signal: newSignal(),
+    };
+  }
+
+  get ready(): boolean {
+    return Boolean(this.ctx.home.token() && owner(this.ctx.store));
+  }
+
+  async start(): Promise<void> {
+    dropPictures(this.ctx);
+    dropUnheld(this.ctx);
+    for (const extension of this.options.extensions ?? []) {
+      const running = await extension.start(this.host(extension.name));
+      if (running) this.running.push(running);
+    }
+    const listeners = this.listeners();
+    const ready = (): boolean => this.ready;
+    const failed = deliveryFailed(this.ctx);
+    this.running.push(
+      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed),
+      runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed),
+    );
+    this.flushAlbums(listeners, 0);
+    this.loops.push(this.poll(listeners), this.dispatch());
+  }
+
+  /** Ends every wait, ahead of `stop`, so callers can still be answered. */
+  quit(): void {
+    this.abort.abort();
+  }
+
+  async stop(): Promise<void> {
+    this.quit();
+    clearTimeout(this.albumTimer);
+    this.ctx.signal.emit('event');
+    await Promise.all(this.running.map((r) => r.stop()));
+    await Promise.all(this.loops);
+    await this.ctx.renderer.close();
+    this.ctx.store.close();
+  }
+
+  /** Everything one source may do. It sees and touches only its own cards. */
+  host(source: string): Host {
+    const ctx = this.ctx;
+    const own = (id: number) => {
+      const card = loadCard(ctx, id);
+      return card?.source === source ? card : undefined;
+    };
+    const mine = (id: number) => {
+      const card = own(id);
+      if (!card) throw new Error(`There is no question ${id}.`);
+      return card;
+    };
+    const ref = (id: number | undefined) => (id === undefined ? undefined : { id, version: mine(id).version });
+    // Checked again inside each transaction that queues: a disconnect may come from another process.
+    const connected = (): void => {
+      if (!this.ready) throw new Error(NOT_SET_UP);
+    };
+    const prepared = (spec: CardSpec): CardSpec => {
+      connected();
+      return keepPictures(ctx, spec);
+    };
+    return {
+      stopping: this.abort.signal,
+      ask: (spec, options) => {
+        const kept = prepared(spec);
+        const key = options?.key ?? (options?.once ? createHash('sha256').update(JSON.stringify(kept)).digest('hex') : undefined);
+        return ctx.store.tx(() => {
+          connected();
+          // Whether the answer was collected does not matter: asking again must not send again.
+          const asked =
+            key && ctx.store.get<{ id: number }>("SELECT id FROM cards WHERE source=? AND key=? AND status<>'closed' ORDER BY id DESC LIMIT 1", source, key);
+          return asked ? view(ctx, loadCard(ctx, asked.id)!) : insertCard(ctx, source, kept, key);
+        });
+      },
+      revise: (id, spec) => {
+        mine(id);
+        const kept = prepared(spec);
+        return ctx.store.tx(() => {
+          connected();
+          return reviseCard(ctx, id, kept);
+        });
+      },
+      close: (id, note) => {
+        mine(id);
+        closeCard(ctx, id, note);
+      },
+      card: (id): CardView | undefined => {
+        const card = own(id);
+        return card && view(ctx, card);
+      },
+      changed: (id, milliseconds, signal) =>
+        this.next(`card:${id}`, milliseconds, signal),
+      returned: (id) => {
+        mine(id);
+        ctx.store.tx(() => {
+          if (markReturned(ctx, id)) enqueue(ctx, 'refresh', { id }, { once: true });
+        });
+      },
+      tell: (origin, text, options) =>
+        ctx.store.tx(() => {
+          connected();
+          const card = ref(options?.card);
+          const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
+          return say(ctx, text, { head, origin, card });
+        }),
+      sendFiles: async (origin, paths, options) => {
+        // Read together, so no disconnect falls between finding the bot set up and counting.
+        const { since, card } = ctx.store.tx(() => {
+          connected();
+          return { since: disconnects(ctx.store), card: ref(options?.card) };
+        });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since });
+      },
+      delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
+      listen: (handler, options) => {
+        this.listening.set(source, { handler, messages: options?.messages === true });
+        ctx.signal.emit('event');
+      },
+      command: (name, description, handler) => {
+        this.commands.set(name.toLowerCase(), { description, handler });
+      },
+      route: (path, handler) => {
+        this.routes.set(path, handler);
+      },
+    };
+  }
+
+  /** Resolves on the named signal, when the time runs out, when the caller goes or the service stops. */
+  private next(event: string, milliseconds: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const stopping = this.abort.signal;
+      const done = (): void => {
+        clearTimeout(timer);
+        this.ctx.signal.off(event, done);
+        signal?.removeEventListener('abort', done);
+        stopping.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, milliseconds);
+      this.ctx.signal.once(event, done);
+      signal?.addEventListener('abort', done);
+      stopping.addEventListener('abort', done);
+      if (signal?.aborted || stopping.aborted) done();
+    });
+  }
+
+  private async delivery(queued: number[], milliseconds: number, signal?: AbortSignal): Promise<Delivery> {
+    const until = Date.now() + milliseconds;
+    for (;;) {
+      let waiting = false;
+      for (const id of queued) {
+        const job = this.ctx.store.get<{ status: string; error: string | null }>('SELECT status, error FROM jobs WHERE id=?', id);
+        if (job?.status === 'failed') return { state: 'failed', reason: job.error ?? 'Telegram refused it.' };
+        waiting ||= Boolean(job);
+      }
+      if (!waiting) return { state: 'delivered' };
+      if (Date.now() >= until || signal?.aborted || this.abort.signal.aborted) return { state: 'queued' };
+      await this.next('settled', until - Date.now(), signal);
+    }
+  }
+
+  private listeners(): Listeners {
+    return {
+      messages: () => [...this.listening].filter(([, l]) => l.messages).map(([source]) => source),
+      hears: (source) => this.listening.has(source),
+      command: (name) => this.commands.get(name)?.handler,
+      describe: () => [...this.commands].map(([name, c]) => ({ name, description: c.description })),
+    };
+  }
+
+  private sleep(milliseconds: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.abort.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, milliseconds);
+      this.abort.signal.addEventListener('abort', done);
+      if (this.abort.signal.aborted) done();
+    });
+  }
+
+  private async poll(listeners: Listeners): Promise<void> {
+    const { ctx } = this;
+    const seconds = this.options.pollSeconds ?? 50;
+    let failures = 0;
+    while (!this.abort.signal.aborted) {
+      const token = ctx.home.token();
+      if (!token) {
+        await this.sleep(1000);
+        continue;
+      }
+      const bot = botId(token);
+      const telegram = ctx.connect(token);
+      // Each bot numbers its updates itself.
+      const offset = `offset:${bot}`;
+      try {
+        const updates = await telegram.call<Update[]>(
+          'getUpdates',
+          { offset: Number(ctx.store.meta(offset) ?? 0), timeout: seconds, allowed_updates: ['message', 'edited_message', 'callback_query'] },
+          {},
+          this.abort.signal,
+        );
+        failures = 0;
+        for (const update of updates) {
+          if (this.abort.signal.aborted) return;
+          await this.handle(listeners, telegram, update, offset, bot);
+        }
+      } catch (error) {
+        if (this.abort.signal.aborted) return;
+        failures += 1;
+        const conflict = error instanceof TelegramError && error.code === 409;
+        ctx.log(conflict ? 'Another program is listening to this bot. Only one can.' : errorText(error));
+        const wait = error instanceof TelegramError && error.retryAfter ? error.retryAfter : Math.min(2 ** failures, 60);
+        await this.sleep(wait * 1000);
+      }
+    }
+  }
+
+  /** The update's effects and the note that it was read are written together, so it is acted on once. */
+  private async handle(listeners: Listeners, telegram: Telegram, update: Update, offset: string, bot: string): Promise<void> {
+    const { ctx } = this;
+    const next = String(update.update_id + 1);
+    let after: ReturnType<typeof handleUpdate>;
+    try {
+      ctx.store.tx(() => {
+        // The token may have been replaced while this update was on its way; inside the transaction,
+        // no new pairing can begin between this check and acting on it.
+        if (botId(ctx.home.token() ?? '') !== bot) return;
+        after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET));
+        ctx.store.setMeta(offset, next);
+      });
+    } catch (error) {
+      // Read past it: one update that cannot be handled must not stop every later one.
+      ctx.log(`an update could not be handled: ${errorText(error)}`);
+      ctx.store.setMeta(offset, next);
+      return;
+    }
+    await after?.(telegram).catch((error) => ctx.log(errorText(error)));
+  }
+
+  private flushAlbums(listeners: Listeners, delay: number): void {
+    clearTimeout(this.albumTimer);
+    this.albumTimer = setTimeout(() => {
+      const { store, now } = this.ctx;
+      const groups = store.all<{ group_id: string; at: number }>('SELECT group_id, MAX(at) AS at FROM albums GROUP BY group_id');
+      let waiting = false;
+      for (const group of groups) {
+        if (now() - group.at < ALBUM_QUIET) {
+          waiting = true;
+          continue;
+        }
+        store.tx(() => {
+          const rows = store.all<{ payload: string; choice: number }>('SELECT payload, choice FROM albums WHERE group_id=? ORDER BY message_id', group.group_id);
+          // A new owner or a disconnect from another process may have cleared the group since it was listed.
+          if (!rows.length) return;
+          take(this.ctx, listeners, rows.map((r) => JSON.parse(r.payload) as Message), Math.min(...rows.map((r) => r.choice)));
+          store.run('DELETE FROM albums WHERE group_id=?', group.group_id);
+        });
+      }
+      if (waiting) this.flushAlbums(listeners, ALBUM_QUIET);
+    }, delay);
+  }
+
+  /** Hands each extension its events in order, and keeps each until the extension has taken it. */
+  private async dispatch(): Promise<void> {
+    const { ctx } = this;
+    let wake: (() => void) | undefined;
+    let again = false;
+    const nudge = (): void => {
+      again = true;
+      wake?.();
+    };
+    ctx.signal.on('event', nudge);
+    let failures = 0;
+    while (!this.abort.signal.aborted) {
+      again = false;
+      let failed = false;
+      for (const [source, listener] of this.listening) {
+        for (;;) {
+          if (this.abort.signal.aborted) break;
+          const row = ctx.store.get<{ id: number; payload: string }>('SELECT id, payload FROM events WHERE source=? ORDER BY id LIMIT 1', source);
+          if (!row) break;
+          try {
+            // Held as it was when it happened: a later version of the card is not what was answered.
+            await listener.handler(JSON.parse(row.payload) as OwnerEvent);
+            ctx.store.run('DELETE FROM events WHERE id=?', row.id);
+          } catch (error) {
+            ctx.log(`${source} did not take an event, it will be offered again: ${errorText(error)}`);
+            failed = true;
+            break;
+          }
+        }
+      }
+      if (again || this.abort.signal.aborted) continue;
+      failures = failed ? failures + 1 : 0;
+      await new Promise<void>((resolve) => {
+        const timer = failed ? setTimeout(done, Math.min(2 ** failures, 60) * 1000) : undefined;
+        function done(): void {
+          clearTimeout(timer);
+          wake = undefined;
+          resolve();
+        }
+        wake = done;
+      });
+    }
+    ctx.signal.off('event', nudge);
+  }
+}
