@@ -20,7 +20,8 @@ export function nativeHooks(waitMs = WAIT_SECONDS * 1000): Extension {
       let away = false;
       const close = (item: Waiting, note: string): void => {
         pending.delete(item);
-        host.close(item.id, note);
+        // Closing again would replace the reason the core gave, such as Telegram refusing the card.
+        if (host.card(item.id)?.status === 'open') host.close(item.id, note);
       };
       const switchMode = (next: boolean): string => {
         away = next;

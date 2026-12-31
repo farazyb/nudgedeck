@@ -108,3 +108,17 @@ test('a lost hook connection, a timeout and a service restart leave no actionabl
   assert.ok(result === undefined || JSON.stringify(result) === '{}');
   assert.equal(host().card(id)?.status, 'closed');
 });
+
+// Intent: a question Telegram refuses must leave the owner the real reason, not a timeout.
+test('a request Telegram refuses returns no decision and keeps the refusal as its reason', async (t) => {
+  const it = await world({ hookWaitMs: 4000 });
+  t.after(() => it.close());
+  const host = it.service.core.host('native-hooks');
+  for (const method of ['sendRichMessage', 'sendPhoto', 'sendMessage']) it.fake.fail(method, 400, 'Bad Request: not today');
+  const asked = call(it, claude, bash);
+  await it.fake.until(() => host.openCards().length, 'new approval');
+  const [id] = host.openCards();
+  assert.deepEqual(await asked, {});
+  assert.equal(host.card(id)?.status, 'closed');
+  assert.match(host.card(id)?.closedNote ?? '', /^Telegram refused this question/);
+});
