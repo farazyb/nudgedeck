@@ -84,7 +84,8 @@ function form(root: Tree.DocumentFragment): Question[] {
   const label = (control: Element) => nodes.find((row) => row.tagName === 'label' && (
     (attr(control, 'id') && attr(row, 'for') === attr(control, 'id')) || contains(row, control)
   ));
-  return [...groups].map(([name, controls]) => {
+  const emptied = new Set<Element>();
+  const questions = [...groups].map(([name, controls]): Question => {
     const first = controls[0];
     const fieldset = nodes.filter((node) => node.tagName === 'fieldset' && contains(node, first)).at(-1);
     const select = first.tagName === 'select';
@@ -113,9 +114,11 @@ function form(root: Tree.DocumentFragment): Question[] {
     const parent = anchor.parentNode;
     if (parent) {
       const slot = parseFragment(`<nd-question name="${safeText(name)}"></nd-question>`).childNodes[0];
-      slot.parentNode = parent;
-      if (fieldset) parent.childNodes.splice(parent.childNodes.indexOf(anchor) + 1, 0, slot);
-      else parent.childNodes.splice(parent.childNodes.indexOf(anchor), 1, slot);
+      slot.parentNode = fieldset ?? parent;
+      if (fieldset) {
+        emptied.add(fieldset);
+        fieldset.childNodes.push(slot);
+      } else parent.childNodes.splice(parent.childNodes.indexOf(anchor), 1, slot);
     }
     const formWords = [...new Set(controls.map(label).filter((node) => node && !all(node).some((item) => item.tagName === 'figure')))] as Element[];
     const legend = fieldset?.childNodes.find((node) => 'tagName' in node && node.tagName === 'legend');
@@ -133,6 +136,13 @@ function form(root: Tree.DocumentFragment): Question[] {
       default: kind === 'text' ? (prefilled ? [prefilled] : undefined) : kind === 'one' ? defaults.slice(0, 1) : defaults,
     };
   });
+  // A browser draws a border around even an empty fieldset. Several questions can share one, so it goes last.
+  for (const frame of emptied) {
+    const parent = frame.parentNode!;
+    for (const node of frame.childNodes) node.parentNode = parent;
+    parent.childNodes.splice(parent.childNodes.indexOf(frame), 1, ...frame.childNodes);
+  }
+  return questions;
 }
 
 const image = z.object({ contentType: z.enum(['image/png', 'image/jpeg', 'image/webp']), data: z.base64() });

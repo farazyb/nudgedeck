@@ -20,6 +20,7 @@ import { CLOUD_SEND_LIMIT } from '../src/core/telegram.ts';
 import { installedBrowsers } from '../src/core/render/browser.ts';
 import { Store } from '../src/core/store.ts';
 import { ownerCommand } from '../src/infinitary/axi.ts';
+import { presentation } from '../src/infinitary/cards.ts';
 import { offerInfinitary } from '../src/infinitary/setup.ts';
 import { diagnose } from '../src/infinitary/diagnostic.ts';
 import { generation, handOver, startPairing } from '../src/core/owner.ts';
@@ -223,6 +224,16 @@ test('a computer answer closes Telegram, while MCP and hook hosts cannot read or
   assert.ok(!it.fake.sent('sendMessage').some((call) => call.params.text?.includes('Answered in Infinitary')), 'the ending is not a second message');
   assert.deepEqual(app.requests('inf:cards:act'), []);
   proof('isolation-and-closure.json', JSON.stringify({ mcp: (await client.listTools()).tools.map((tool) => tool.name), hookRead: hook.card(id) ?? null, chat: inspectChat(it) }, null, 2));
+});
+
+// The approved Index look: a question is drawn once, as its own block, with the author's figures kept beside it.
+test('a question leaves no empty frame behind, and what it held stays in order', async () => {
+  const nothing = { async read(): Promise<never> { throw new Error('This card has no pictures.'); } };
+  const spec = await presentation(nothing, { ...initial, body: '<p>Pick the print run.</p><div><fieldset><legend>Which map?</legend><figure>Evening map</figure>'
+    + '<input id="e" type="radio" name="map" value="evening"><label for="e">Evening</label>'
+    + '<label for="n">Notes for the driver</label><textarea id="n" name="notes"></textarea></fieldset></div>' }, tmpdir());
+  assert.equal(spec.body, '<p>Pick the print run.</p><div><figure>Evening map</figure><nd-question name="map"></nd-question><nd-question name="notes"></nd-question></div>');
+  assert.deepEqual(spec.questions?.map((q) => [q.name, q.label]), [['map', 'Which map?'], ['notes', 'Notes for the driver']]);
 });
 
 test('a card shown as ordinary messages keeps one closing reply, which ends up saying where and when', async (t) => {
