@@ -7,7 +7,7 @@ import type { Extension, Host, OwnerEvent } from '../core/extension.ts';
 import type { CardView } from '../core/model.ts';
 import { megabytes } from '../core/incoming.ts';
 import { accepted, confirmed, NO_RESULT, ownerCommand, Refused, type Axi } from './axi.ts';
-import { answersOf, fingerprint, frontCards, nativeOnly, presentation, safeText, sha, thread, TOOL, type AppCard } from './cards.ts';
+import { answersOf, cardSnapshot, fingerprint, frontCards, nativeOnly, presentation, safeText, sha, thread, TOOL, type AppCard } from './cards.ts';
 import { attachments, verifiedFile } from './files.ts';
 
 const NAME = 'infinitary';
@@ -184,10 +184,13 @@ export function infinitaryExtension(options: {
         }
       }
 
-      async function relayThread(link: Mirror, local: CardView, ended = false): Promise<void> {
+      async function relayThread(link: Mirror, local: CardView, ending?: string): Promise<void> {
         const { messages } = thread.parse(await axi().read('inf:cards:thread', [link.remote]));
         if (!alive()) return;
         host.atomic(() => {
+          if (ending && (local.status !== 'answered' || !link.accepted)) {
+            host.tell(local.spec.origin, ending, { card: local.id, requireAnchor: true });
+          }
           for (const message of messages) {
             if (message.who === 'captain' || !message.text) continue;
             const key = String(message.id);
@@ -195,37 +198,41 @@ export function infinitaryExtension(options: {
             host.tell(local.spec.origin, message.text, { card: local.id, requireAnchor: true });
             link.messages.push(key);
           }
-          link.ended = ended;
+          link.ended = Boolean(ending);
           save();
         });
       }
 
       async function sync() {
         if (!alive()) return;
-        const cards = await frontCards(axi());
+        const { cards, places } = await cardSnapshot(axi());
         if (!alive()) return;
         const ids = new Set(cards.map((app) => app.id));
-        for (const link of links.values()) {
-          if (link.ended || ids.has(link.remote)) continue;
+        const withdrawn = [...links.values()].filter((link) => !ids.has(link.remote));
+        // POST admission checks the local mirror, so disarm every withdrawal before any history I/O.
+        const visible = withdrawn.filter((link) => link.visible);
+        if (visible.length) host.atomic(() => {
+          for (const link of visible) {
+            if (host.card(link.id)?.status === 'open') host.close(link.id, 'This card is no longer in front of you in Infinitary.');
+            link.visible = false;
+          }
+          save();
+        });
+        for (const link of withdrawn) {
+          const place = places.get(link.remote);
+          if (link.ended || place === 'aside' || place === 'waiting' || place === 'inside') continue;
           const mirrored = host.card(link.id);
-          let ending: { ending?: { at?: number; how?: string; line?: string; label?: string; by?: string }; ended?: { at?: number; line?: string } } | null = null;
-          try { ending = await axi().read('inf:cards:past', [link.remote]); } catch { /* The front listing already establishes it is not answerable. */ }
+          if (!mirrored) continue;
+          let ending: { ending?: { at?: number; how?: string; line?: string; label?: string }; ended?: { at?: number; line?: string } } | null;
+          try { ending = await axi().read('inf:cards:past', [link.remote]); } catch { continue; }
           if (!alive()) return;
           const detail: { at?: number; how?: string; line?: string; label?: string } | undefined = ending?.ended ?? ending?.ending;
-          if (detail && mirrored) await relayThread(link, mirrored, true).catch(() => undefined);
+          if (!detail) continue;
+          const details = detail.line || (detail.how === 'chose'
+            ? `Answered in Infinitary${detail.label ? `: ${detail.label}` : ''}.` : 'Closed in Infinitary.');
+          const at = detail.at && Number.isFinite(detail.at) ? ` · ${new Date(detail.at).toLocaleString('en')}` : '';
+          await relayThread(link, mirrored, `${details}${at}`).catch(() => undefined);
           if (!alive()) return;
-          if (!link.visible) continue;
-          const details = detail && (detail.line || detail.how && (detail.how === 'chose'
-            ? `Answered in Infinitary${detail.label ? `: ${detail.label}` : ''}.` : 'Closed in Infinitary.'));
-          const at = detail?.at && Number.isFinite(detail.at) ? ` · ${new Date(detail.at).toLocaleString('en')}` : '';
-          const line = details ? `${details}${at}` : 'This card is no longer in front of you in Infinitary.';
-          host.atomic(() => {
-            const local = host.card(link.id);
-            if (local?.status === 'open') host.close(link.id, line);
-            else if (local?.status === 'answered' && !link.accepted) notice(line, link.id);
-            link.visible = false;
-            save();
-          });
         }
         const taskProjects = new Map<string, string>();
         if (cards.some((card) => card.taskId && !card.projects?.length && !links.get(card.id)?.visible)) {

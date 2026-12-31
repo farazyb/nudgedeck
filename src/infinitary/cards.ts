@@ -31,15 +31,20 @@ export const sha = (bytes: string | Buffer): string => createHash('sha256').upda
 export const fingerprint = (card: AppCard): string => sha(JSON.stringify(card));
 
 const places = z.object({ places: z.array(z.object({ id: z.string(), place: z.object({ place: z.string() }) })) });
-const front = (snapshot: z.infer<typeof places>) => new Set(snapshot.places.filter((entry) => entry.place.place === 'on_stack').map((entry) => entry.id));
+const placement = (snapshot: z.infer<typeof places>) => new Map(snapshot.places.map((entry) => [entry.id, entry.place.place]));
 
-export async function frontCards(axi: Pick<Axi, 'read'>): Promise<AppCard[]> {
+export async function cardSnapshot(axi: Pick<Axi, 'read'>) {
   // The list and the placements are separate reads. Intersect both sides of the list read so a card
   // that moved onto or off the stack during the snapshot is tried again, not posted prematurely.
-  const before = front(places.parse(await axi.read('inf:cards:places')));
+  const before = placement(places.parse(await axi.read('inf:cards:places')));
   const rows = z.array(card).parse(await axi.read('inf:cards:list'));
-  const after = front(places.parse(await axi.read('inf:cards:places')));
-  return rows.filter((row) => row.status === 'ready' && !row.ended && !row.minimized && before.has(row.id) && after.has(row.id));
+  const after = placement(places.parse(await axi.read('inf:cards:places')));
+  const cards = rows.filter((row) => row.status === 'ready' && !row.ended && !row.minimized && before.get(row.id) === 'on_stack' && after.get(row.id) === 'on_stack');
+  return { cards, places: after };
+}
+
+export async function frontCards(axi: Pick<Axi, 'read'>): Promise<AppCard[]> {
+  return (await cardSnapshot(axi)).cards;
 }
 
 export const thread = z.object({ messages: z.array(z.object({

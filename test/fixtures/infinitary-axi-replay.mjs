@@ -29,7 +29,11 @@ const card = state.cards.find((one) => one.id === args[0]);
 switch (channel) {
   case 'inf:cards:places': value = { places: state.cards.map((one) => ({ id: one.id, place: { place: one.place } })), rows: [] }; break;
   case 'inf:cards:list': value = state.cards.filter((one) => one.place !== 'ended'); break;
-  case 'inf:cards:past': value = card?.place === 'ended' ? { ...card, ending: { how: 'chose', by: 'captain', label: 'Keep the updated map', at: 1798391980606 } } : null; break;
+  case 'inf:cards:past':
+    append({ channel, args });
+    await pause();
+    value = card?.place === 'ended' ? { ...card, ending: { how: 'chose', by: 'captain', label: 'Keep the updated map', at: 1798391980606 } } : null;
+    break;
   case 'inf:cards:picture':
     append({ channel, args });
     if (!/^[a-f0-9]+-[a-f0-9]{32}\.png$/.test(args[0]) || !state.pictures?.[args[0]]) {

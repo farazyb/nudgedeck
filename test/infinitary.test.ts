@@ -207,12 +207,16 @@ test('a computer answer closes Telegram, while MCP and hook hosts cannot read or
   app.state.cards[0].place = 'aside';
   app.save();
   await it.fake.until(() => !it.fake.buttons().length, 'the aside card is no longer actionable');
+  it.fake.send(OWNER, { text: 'Keep the current routes until the next dispatch.' });
+  await it.fake.until(() => app.requests('inf:converse').length, 'an order was handled while the card was aside');
+  assert.deepEqual(app.requests('inf:cards:past'), []);
   app.state.threads[initial.id] = [{ id: 21, cardId: initial.id, who: 'crewmate', text: 'I placed the final printout in the dispatch folder.', at: 1798391980607 }];
   app.state.cards[0].place = 'ended';
   app.save();
   assert.equal(it.fake.buttons().length, 0);
   await it.fake.until(() => it.fake.texts().some((line) => line.endsWith('I placed the final printout in the dispatch folder.')), 'the author reply on the ended card');
   assert.equal(inspectChat(it).find((row) => row.text?.includes('final printout'))?.reply, button.messageId);
+  assert.equal(inspectChat(it).find((row) => row.text?.includes('Answered in Infinitary: Keep the updated map.'))?.reply, button.messageId);
   assert.deepEqual(app.requests('inf:cards:act'), []);
   proof('isolation-and-closure.json', JSON.stringify({ mcp: (await client.listTools()).tools.map((tool) => tool.name), hookRead: hook.card(id) ?? null, chat: inspectChat(it) }, null, 2));
 });
@@ -714,7 +718,7 @@ test('a queued attachment is not sent after the mirrored offer closes', async (t
 });
 
 for (const mode of ['rich', 'ordinary picture'] as const) {
-  test(`closure during ${mode} upload preparation sends neither the old picture nor an orphan final reply`, async (t) => {
+  test(`closure during ${mode} upload preparation fences the picture before history returns`, async (t) => {
     const app = replay(t);
     app.state.cards[0].place = 'aside';
     app.save();
@@ -743,13 +747,21 @@ for (const mode of ['rich', 'ordinary picture'] as const) {
       await it.fake.until(() => paused, 'the drawing’s file-backed Blob is ready but the upload has not started');
       app.state.threads[initial.id] = [{ id: 37, who: 'crewmate', text: final, at: 1798391980607 }];
       app.state.cards[0].place = 'ended';
+      app.state.pause = 'inf:cards:past';
       app.save();
-      await it.fake.until(() => db.get("SELECT 1 FROM cards WHERE source='infinitary' AND status='closed'"), 'the bridge closed its waiting mirror');
+      await it.fake.until(() => app.requests('inf:cards:past').length, 'the owner history lookup is paused');
+      release();
+      await it.fake.until(() => !db.get("SELECT 1 FROM jobs WHERE kind='card'"), 'the outbox settled while history was still paused');
+      assert.equal(it.fake.sent('sendRichMessage').length, mode === 'rich' ? 0 : 1);
+      assert.deepEqual(it.fake.sent('sendPhoto'), []);
     } finally {
       release();
       mock.mock.restore();
       syncBuiltinESMExports();
+      writeFileSync(join(app.dir, 'release-media'), 'ready');
     }
+    it.fake.send(OWNER, { text: 'Use the current dispatch map.' });
+    await it.fake.until(() => app.requests('inf:converse').length, 'the bridge handled an order after the paused closure');
     await it.fake.until(() => !db.get("SELECT 1 FROM jobs WHERE kind IN ('card','text','note')"), 'the cancelled outbox settled');
     assert.equal(it.fake.sent('sendRichMessage').length, mode === 'rich' ? 0 : 1);
     assert.deepEqual(it.fake.sent('sendPhoto'), []);
