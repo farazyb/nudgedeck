@@ -40,9 +40,17 @@ function proof(name: string, value: Buffer | string): void {
   writeFileSync(join(OUT, name), value);
 }
 
+/** Newest first, unlike Node's own hooks: a service must stop before the folder its command writes to goes. */
+function cleanups(t: TestContext) {
+  const steps: (() => unknown)[] = [];
+  t.after(async () => { for (const step of steps.reverse()) await step(); });
+  return (step: () => unknown): void => void steps.push(step);
+}
+
 function replay(t: TestContext) {
+  const after = cleanups(t);
   const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-axi-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  after(() => rmSync(dir, { recursive: true, force: true }));
   const exe = join(dir, 'infinitary-axi');
   copyFileSync(new URL('./fixtures/infinitary-axi-replay.mjs', import.meta.url), `${exe}.mjs`);
   writeFileSync(exe, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.mjs" "$@"\n`);
@@ -76,7 +84,7 @@ function replay(t: TestContext) {
     return content.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((row) => !channel || row.channel === channel);
   };
   save();
-  return { dir, exe, state, save, requests, extension: infinitaryExtension({ ownerSession: 1, command: exe, interval: 180 }) };
+  return { dir, exe, state, save, requests, after, extension: infinitaryExtension({ ownerSession: 1, command: exe, interval: 180 }) };
 }
 
 function addRoutePicture(app: ReturnType<typeof replay>) {
@@ -102,9 +110,9 @@ async function tapWhen(it: Awaited<ReturnType<typeof world>>, label: string | Re
 
 async function use(t: TestContext, app: ReturnType<typeof replay>, draw: boolean | 'text' = false) {
   const chromeHome = draw === true ? mkdtempSync(join(tmpdir(), 'nudgedeck-index-')) : undefined;
-  if (chromeHome) t.after(() => rmSync(chromeHome, { recursive: true, force: true }));
+  if (chromeHome) app.after(() => rmSync(chromeHome, { recursive: true, force: true }));
   const it = await world({ extensions: [app.extension], ...(chromeHome ? { renderer: new BrowserRenderer(new Home(chromeHome)) } : draw === 'text' ? { renderer: { async draw() { throw new Error('No browser available.'); }, async close() {} } } : {}) });
-  t.after(() => it.close());
+  app.after(() => it.close());
   await it.restart();
   return it;
 }
@@ -364,7 +372,7 @@ test('a file refused by cloud preflight becomes readable after switching the sam
   const local = await FakeTelegram.start();
   const home = new Home(mkdtempSync(join(tmpdir(), 'nudgedeck-local-bridge-')));
   let service: Awaited<ReturnType<typeof startService>> | undefined;
-  t.after(async () => {
+  app.after(async () => {
     await service?.close();
     await cloud.stop();
     await local.stop();
@@ -499,7 +507,7 @@ test('setup grants the shown owner, pairing leaves queued work alone, and opt-ou
   let service: Awaited<ReturnType<typeof startService>> | undefined;
   const children: ReturnType<typeof spawn>[] = [];
   const exits: Promise<unknown>[] = [];
-  t.after(async () => {
+  app.after(async () => {
     for (const child of children) child.kill();
     await Promise.all(exits);
     await service?.close();
@@ -619,7 +627,7 @@ test('a changed Telegram owner cannot inherit setup consent or launch a prepared
   const app = replay(t);
   const home = new Home(join(app.dir, 'setup-home'));
   const db = new Store(home.database);
-  t.after(() => db.close());
+  app.after(() => db.close());
   db.setMeta('owner', JSON.stringify({ userId: OWNER.id, chatId: OWNER.id, name: OWNER.first_name }));
   db.setMeta('generation', '1');
   const previous = process.env.PATH;
