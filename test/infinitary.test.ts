@@ -765,7 +765,7 @@ for (const mode of ['rich', 'ordinary picture'] as const) {
     await it.fake.until(() => !db.get("SELECT 1 FROM jobs WHERE kind IN ('card','text','note')"), 'the cancelled outbox settled');
     assert.equal(it.fake.sent('sendRichMessage').length, mode === 'rich' ? 0 : 1);
     assert.deepEqual(it.fake.sent('sendPhoto'), []);
-    assert.ok(!it.fake.sent('sendMessage').some((call) => call.params.text?.includes(final)));
+    assert.ok(!it.fake.sent('sendMessage').some((call) => call.params.text?.includes(final) || call.params.text?.includes('Answered in Infinitary')));
     assert.deepEqual(it.fake.buttons(), []);
     proof(mode === 'rich' ? 'withdrawn-rich.json' : 'withdrawn-fallback.json', JSON.stringify({
       mirror: db.get("SELECT status FROM cards WHERE source='infinitary'"),
