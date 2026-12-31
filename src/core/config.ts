@@ -12,6 +12,8 @@ export interface Config {
   browserPath?: string;
   /** Where the Bot API is served. Tests point it at a local stand-in. */
   apiBase: string;
+  localApi?: boolean;
+  localApiBinary?: string;
 }
 
 export const DEFAULT_CONFIG: Config = { port: 47821, theme: 'light', apiBase: 'https://api.telegram.org' };
@@ -58,6 +60,34 @@ export class Home {
     const next = { ...this.config(), ...changes };
     writePrivate(join(this.dir, 'config.json'), `${JSON.stringify(next, null, 2)}\n`);
     return next;
+  }
+
+  localCredentials(): { id: string; hash: string } | undefined {
+    const text = readIfPresent(join(this.dir, 'telegram-api-credentials'));
+    if (!text) return undefined;
+    const credentials = JSON.parse(text) as { id: string; hash: string };
+    addSecret(credentials.id);
+    addSecret(credentials.hash);
+    return credentials;
+  }
+
+  saveLocalCredentials(id: string, hash: string): void {
+    if (!/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647 || !/^[0-9a-f]{32}$/i.test(hash)) {
+      throw new Error('Enter the numeric api_id and the 32-character api_hash from Telegram.');
+    }
+    addSecret(id);
+    addSecret(hash);
+    writePrivate(join(this.dir, 'telegram-api-credentials'), JSON.stringify({ id, hash }));
+  }
+
+  usesLocalApi(): boolean {
+    return readIfPresent(join(this.dir, 'telegram-local-active')) !== undefined;
+  }
+
+  markLocalApi(active: boolean): void {
+    const path = join(this.dir, 'telegram-local-active');
+    if (active) writePrivate(path, 'local\n');
+    else rmSync(path, { force: true });
   }
 
   token(): string | undefined {

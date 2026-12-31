@@ -435,7 +435,13 @@ export function deliveryJobs(ctx: Context): Handlers {
     work.done(() => record(ctx, chat, message.message_id, payload.origin ? 'tool' : 'notice', {}, payload.card, payload.origin));
   }
 
-  async function files(payload: { files: FileRef[]; caption: string; origin: Origin; card?: CardRef }, work: Work): Promise<void> {
+  async function files(payload: { files: FileRef[]; originals?: string[]; caption: string; origin: Origin; card?: CardRef }, work: Work): Promise<void> {
+    const limit = work.telegram.sendLimit;
+    const oversized = payload.files.flatMap((file, i) => file.size > limit ? [
+      `${file.name} is ${(file.size / (1024 * 1024)).toFixed(1)} MB; the active limit is ${limit / (1024 * 1024)} MB.` +
+      (payload.originals?.[i] ? ` It is on the computer running NudgeDeck, at ${payload.originals[i]}.` : ''),
+    ] : []);
+    if (oversized.length) throw new Error(oversized.join(' '));
     const chat = owner(ctx.store)?.chatId;
     if (!chat) return;
     const to = under(payload.card);
@@ -443,29 +449,35 @@ export function deliveryJobs(ctx: Context): Handlers {
     let messages: Message[];
     if (payload.files.length === 1) {
       const file = payload.files[0];
+      const document = work.telegram.documentPath(file);
       messages = [
         await work.telegram.call<Message>(
           'sendDocument',
           // Without this Telegram may turn a video or GIF into something re-encoded.
-          { chat_id: chat, caption: payload.caption, disable_content_type_detection: true, ...reply },
-          { document: { path: file.path, name: file.name } },
+          { chat_id: chat, caption: payload.caption, disable_content_type_detection: true, document, ...reply },
+          document ? {} : { document: file },
         ),
       ];
     } else {
+      const uploads: Record<string, FileRef> = {};
       messages = await work.telegram.call<Message[]>(
         'sendMediaGroup',
         {
           chat_id: chat,
           // Every file names its source; the last also carries the words, shown under the whole group.
-          media: payload.files.map((_, i) => ({
-            type: 'document',
-            media: `attach://f${i}`,
-            disable_content_type_detection: true,
-            caption: i === payload.files.length - 1 ? payload.caption : label(payload),
-          })),
+          media: payload.files.map((file, i) => {
+            const document = work.telegram.documentPath(file);
+            if (!document) uploads[`f${i}`] = file;
+            return {
+              type: 'document',
+              media: document ?? `attach://f${i}`,
+              disable_content_type_detection: true,
+              caption: i === payload.files.length - 1 ? payload.caption : label(payload),
+            };
+          }),
           ...reply,
         },
-        Object.fromEntries(payload.files.map((file, i) => [`f${i}`, { path: file.path, name: file.name }])),
+        uploads,
       );
     }
     work.done(() => {

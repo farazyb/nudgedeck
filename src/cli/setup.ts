@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { botId, checkToken, replaceToken, type Bot } from '../core/account.ts';
 import { AlreadyRunning, type Home } from '../core/config.ts';
 import { Core } from '../core/core.ts';
@@ -11,6 +11,7 @@ import { downloadBrowser, installedBrowsers } from '../core/render/browser.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
 import { Store } from '../core/store.ts';
 import { Telegram, TelegramError } from '../core/telegram.ts';
+import { botApi } from './local-api.ts';
 import type { Prompt } from './prompt.ts';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -29,6 +30,7 @@ Do not send secrets through this bot.`;
 
 /** Asks for a token until Telegram accepts one whose bot sends nothing to a web address. */
 export async function askToken(prompt: Prompt, home: Home): Promise<{ token: string; bot: Bot }> {
+  if (home.usesLocalApi()) throw new Error('Move the current bot back to the cloud before replacing its token.');
   const apiBase = home.config().apiBase;
   for (;;) {
     const token = await prompt.secret('Bot token:');
@@ -64,15 +66,24 @@ async function listenIfAlone(home: Home): Promise<{ store: Store; stop(): Promis
     if (error instanceof AlreadyRunning) return undefined;
     throw error;
   }
-  const core = new Core({ home, renderer: new BrowserRenderer(home), pollSeconds: 5 });
-  await core.start();
-  return {
-    store: core.ctx.store,
-    async stop() {
-      await core.stop();
-      release();
-    },
-  };
+  let api: Awaited<ReturnType<typeof botApi>> | undefined;
+  let core: Core | undefined;
+  try {
+    api = await botApi(home, (message) => process.stderr.write(`${message}\n`));
+    const running = new Core({ home, connect: api.connect, renderer: new BrowserRenderer(home), pollSeconds: 5 });
+    core = running;
+    await running.start();
+    const activeApi = api;
+    return {
+      store: running.ctx.store,
+      async stop() {
+        try { await running.stop(); } finally { await activeApi.stop(); release(); }
+      },
+    };
+  } catch (error) {
+    try { await core?.stop(); } finally { await api?.stop(); release(); }
+    throw error;
+  }
 }
 
 /** Shows a one-time code and waits until its sender becomes the owner. */
@@ -85,10 +96,12 @@ export async function pair(prompt: Prompt, home: Home, bot: Bot): Promise<boolea
       own ??= await listenIfAlone(home);
       const { code } = startPairing(store, Date.now());
       prompt.say();
-      prompt.say(`Now prove the bot is yours. Send this code to @${bot.username}, or open the link on your phone:`);
+      prompt.say(bot.username
+        ? `Now prove the bot is yours. Send this code to @${bot.username}, or open the link on your phone:`
+        : 'Now prove the bot is yours. Send this code to your NudgeDeck bot in Telegram:');
       prompt.say();
       prompt.say(`    ${code}`);
-      prompt.say(`    https://t.me/${bot.username}?start=${code}`);
+      if (bot.username) prompt.say(`    https://t.me/${bot.username}?start=${code}`);
       prompt.say();
       prompt.say(`It works once, for ${CODE_MINUTES} minutes. Waiting…`);
       let state = pairingState(store, Date.now()).state;
@@ -102,7 +115,7 @@ export async function pair(prompt: Prompt, home: Home, bot: Bot): Promise<boolea
     }
     // Lets the welcome message leave before this command stops listening.
     for (let i = 0; own && i < 20 && own.store.get("SELECT 1 FROM jobs WHERE status<>'failed' AND kind IN ('text','commands')"); i++) await sleep(250);
-    prompt.say(`Done. @${bot.username} now answers only ${owner(store)!.name}.`);
+    prompt.say(`Done. ${bot.username ? `@${bot.username}` : 'Your bot'} now answers only ${owner(store)!.name}.`);
     return true;
   } finally {
     await own?.stop();
@@ -192,11 +205,52 @@ export async function connectBot(prompt: Prompt, home: Home, token: string, bot:
 export async function currentBot(home: Home): Promise<Bot | undefined> {
   const token = home.token();
   if (!token) return undefined;
+  if (home.usesLocalApi()) return { id: Number(botId(token)), username: '' };
   try {
     return await checkToken(token, home.config().apiBase);
   } catch (error) {
     if (error instanceof TelegramError && error.code === 401) return undefined;
     // Telegram being unreachable does not make the saved token wrong.
     return { id: Number(botId(token)), username: '' };
+  }
+}
+
+function findLocalApiBinary(): string | undefined {
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    try {
+      const path = realpathSync(join(dir, 'telegram-bot-api'));
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch { /* not installed in this directory */ }
+  }
+  return undefined;
+}
+
+/** Change the requested endpoint only while polling is stopped. The next start performs the move. */
+export async function chooseLocalApi(prompt: Prompt, home: Home): Promise<void> {
+  const before = home.config().localApi === true;
+  prompt.say('Telegram’s optional local Bot API sends files up to 2,000 MB and removes the cloud download limit.');
+  const enabled = await prompt.yes('Use Telegram’s local Bot API server?', before);
+  if (!enabled && !before) return;
+  let unlock: (() => void) | undefined;
+  try {
+    unlock = home.lock();
+  } catch (error) {
+    if (!(error instanceof AlreadyRunning)) throw error;
+    prompt.say('Stop NudgeDeck before changing the Bot API. You can run "nudgedeck local-api" after stopping it.');
+    return;
+  }
+  try {
+    if (enabled && !home.localCredentials()) {
+      prompt.say('Install Telegram’s telegram-bot-api executable on your PATH. Get your api_id and api_hash from API development tools at https://my.telegram.org. They are separate from your bot token and are not shown as you type.');
+      home.saveLocalCredentials(await prompt.secret('Telegram api_id:'), await prompt.secret('Telegram api_hash:'));
+    }
+    const binary = enabled && !home.config().localApiBinary ? findLocalApiBinary() : undefined;
+    home.saveConfig({ localApi: enabled, ...(binary ? { localApiBinary: binary } : {}) });
+    prompt.say(enabled
+      ? 'On the next start, NudgeDeck will start the local server and move your bot to it.'
+      : 'On the next start, NudgeDeck will log the bot out of the local server before using the cloud again. Keep the executable and credentials until the move completes.');
+  } finally {
+    unlock();
   }
 }
