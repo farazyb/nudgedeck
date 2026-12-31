@@ -147,6 +147,7 @@ export class Core {
         mine(id);
         closeCard(ctx, id, note);
       },
+      openCards: () => ctx.store.all<{ id: number }>("SELECT id FROM cards WHERE source=? AND status='open'", source).map(({ id }) => id),
       card: (id): CardView | undefined => {
         const card = own(id);
         return card && view(ctx, card);

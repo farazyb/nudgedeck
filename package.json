@@ -10,6 +10,7 @@
   },
   "files": [
     "dist",
+    "plugins",
     "README.md",
     "LICENSE"
   ],

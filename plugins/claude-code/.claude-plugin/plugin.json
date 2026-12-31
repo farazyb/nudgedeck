@@ -1,0 +1,5 @@
+{
+  "name": "nudgedeck",
+  "description": "Answer Claude Code questions and permission requests from Telegram.",
+  "version": "0.1.0"
+}

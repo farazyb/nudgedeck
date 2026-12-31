@@ -10,6 +10,7 @@ import { botApi, type BotApi } from './local-api.ts';
 import { owner } from '../core/owner.ts';
 import { stderrLog, type Log } from '../core/redact.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
+import { nativeHooks } from '../hooks/service.ts';
 import { mcpExtension } from '../mcp/http.ts';
 
 const PACKAGE = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string; private?: boolean };
@@ -19,6 +20,7 @@ export const PUBLISHED = PACKAGE.private !== true;
 
 export interface ServiceOptions {
   renderer?: Renderer;
+  hookWaitMs?: number;
   log?: Log;
   extensions?: Extension[];
   pollSeconds?: number;
@@ -47,7 +49,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
       home,
       connect: api.connect,
       renderer: options.renderer ?? new BrowserRenderer(home),
-      extensions: [mcpExtension(VERSION), ...(options.extensions ?? [])],
+      extensions: [mcpExtension(VERSION), nativeHooks(options.hookWaitMs), ...(options.extensions ?? [])],
       log,
       pollSeconds: options.pollSeconds,
       now: options.now,
