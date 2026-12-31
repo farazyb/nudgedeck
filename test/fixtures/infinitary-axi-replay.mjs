@@ -25,7 +25,14 @@ switch (channel) {
   case 'inf:cards:places': value = { places: state.cards.map((one) => ({ id: one.id, place: { place: one.place } })), rows: [] }; break;
   case 'inf:cards:list': value = state.cards.filter((one) => one.place !== 'ended'); break;
   case 'inf:cards:past': value = card?.place === 'ended' ? { ...card, ending: { how: 'chose', by: 'captain', label: 'Keep the updated map', at: 1798391980606 } } : null; break;
-  case 'inf:cards:picture': value = state.pictures?.[args[0]]; break;
+  case 'inf:cards:picture':
+    append({ channel, args });
+    if (!/^[a-f0-9]+-[a-f0-9]{32}\.png$/.test(args[0]) || !state.pictures?.[args[0]]) {
+      process.stdout.write(JSON.stringify({ error: 'That is not the name of a card picture.' }));
+      process.exit(1);
+    }
+    value = state.pictures[args[0]];
+    break;
   case 'inf:cards:thread': value = { cardId: args[0], messages: state.threads?.[args[0]] ?? [] }; break;
   case 'inf:cards:file': {
     const desc = card.files.find((one) => one.id === args[1]);
@@ -47,6 +54,12 @@ switch (channel) {
       writeFileSync(file, JSON.stringify(state));
       value = {};
     }
+    break;
+  case 'inf:cards:note-done':
+    append({ channel, args });
+    card.place = 'ended';
+    writeFileSync(file, JSON.stringify(state));
+    value = { ok: true };
     break;
   case 'inf:cards:reply':
     append({ channel, args });

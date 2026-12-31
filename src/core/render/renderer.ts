@@ -60,13 +60,13 @@ function nest(details: Geometry['details']): Plan[] {
 }
 
 export class BrowserRenderer implements Renderer {
-  private readonly home: Home;
+  private readonly home: Pick<Home, 'config'>;
   private readonly limit: number;
   private browser?: Promise<Browser>;
   private idle?: NodeJS.Timeout;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(home: Home, limit = DRAW_LIMIT) {
+  constructor(home: Pick<Home, 'config'>, limit = DRAW_LIMIT) {
     this.home = home;
     this.limit = limit;
   }

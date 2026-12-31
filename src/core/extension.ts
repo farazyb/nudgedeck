@@ -43,6 +43,8 @@ export interface Host {
   available(): boolean;
   /** Private staging for files received by this owner-bound extension. */
   filesDirectory(): string;
+  /** The active Bot API transport sets the size a document may be. */
+  fileSendLimit(): number;
   /** Private, source-scoped state, committed together with synchronous card and queue changes. */
   state(key: string): string | undefined;
   save(key: string, value: string | undefined): void;

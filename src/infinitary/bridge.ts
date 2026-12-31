@@ -4,9 +4,10 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Extension, Host, OwnerEvent } from '../core/extension.ts';
-import type { CardView, FileRef } from '../core/model.ts';
+import type { CardView } from '../core/model.ts';
+import { megabytes } from '../core/incoming.ts';
 import { accepted, confirmed, NO_RESULT, ownerCommand, Refused, type Axi } from './axi.ts';
-import { answersOf, fingerprint, frontCards, presentation, safeText, sha, thread, NOTE_ACTION, TOOL, type AppCard } from './cards.ts';
+import { answersOf, fingerprint, frontCards, nativeOnly, presentation, safeText, sha, thread, NOTE_ACTION, TOOL, type AppCard } from './cards.ts';
 import { attachments, verifiedFile } from './files.ts';
 
 const NAME = 'infinitary';
@@ -92,7 +93,7 @@ export function infinitaryExtension(options: {
         return next;
       }
       let client: Axi | undefined;
-      const axi = () => client ??= ownerCommand(options.command, staging(), host.stopping);
+      const axi = () => client ??= ownerCommand(options.command, staging(), host.stopping, alive);
       let health = host.state('health');
       const notice = (message: string, local?: number) => {
         if (host.available()) host.tell(TOOL, message, { card: local !== undefined && host.card(local) ? local : undefined });
@@ -104,6 +105,16 @@ export function infinitaryExtension(options: {
           if (!alive()) return;
           const key = sha(`file\n${app.id}\n${file.id}\n${file.sha256}`);
           if (host.state(key)) continue;
+          const limit = host.fileSendLimit();
+          if (file.bytes > limit) {
+            // A later restart on the local Bot API can raise the limit for the same file.
+            const refusal = `${key}:limit:${limit}`;
+            if (!host.state(refusal)) host.atomic(() => {
+              notice(`${file.name} is ${megabytes(file.bytes)}. Telegram accepts up to ${megabytes(limit)}; the file is still on the Infinitary card.`, link.id);
+              host.save(refusal, 'refused');
+            });
+            continue;
+          }
           try {
             const path = await verifiedFile(axi(), app.id, file, staging());
             // File-queue commit uses the same durable key if we stop before recording the file here.
@@ -212,7 +223,7 @@ export function infinitaryExtension(options: {
             host.atomic(() => {
               for (const message of messages) {
                 if (message.who === 'captain' || !message.text) continue;
-                const key = `${message.id}:${message.revision ?? 0}`;
+                const key = String(message.id);
                 if (link!.messages.includes(key)) continue;
                 host.tell(local.spec.origin, message.text, { card: local.id });
                 link!.messages.push(key);
@@ -317,14 +328,20 @@ export function infinitaryExtension(options: {
             const button = app.actions.find((choice) => choice.id === answer.action);
             const isNote = answer.action === NOTE_ACTION && !app.actions.length && Boolean(app.noteDone || app.answerDone);
             if (!button && !isNote) throw new Refused(STALE);
+            if (button && nativeOnly(button)) throw new Refused('Use this button in Infinitary’s window. Nothing was sent.');
             const answers = answersOf(event.card.spec, answer.fields);
+            if (isNote && (answers.some((field) => field.name !== 'anything_else' && (field.values.length || field.written)) ||
+                Object.entries(answer.fields).some(([name, field]) => name !== 'anything_else' && field.files?.length))) {
+              throw new Refused('This note has inputs that its Done button cannot send. Finish it in Infinitary. Nothing was sent.');
+            }
             const files = await attachments(Object.values(answer.fields).flatMap((field) => field.files ?? []));
             const value = answers.length || Object.keys(files).length ? { answers, ...files } : null;
             const version = { id: `nudgedeck-${options.ownerSession}-${eventId}`, offerId: link.offerId, lifecycleId: link.lifecycleId };
             const result = await write(() => axi().send<{ refusal?: string; effect?: { target?: string } }>(
-              isNote ? 'inf:cards:note-done' : 'inf:cards:act', isNote ? [link.remote, version] : [link.remote, button!.id, 'chrome', value, version],
+              isNote ? 'inf:cards:note-done' : 'inf:cards:act', isNote ? [link.remote, version, ...(value ? [value] : [])] : [link.remote, button!.id, 'chrome', value, version],
             ));
-            confirmed(result);
+            if (isNote) accepted(result);
+            else confirmed(result);
             if (result.effect?.target) note = `Open ${result.effect.target} in Infinitary’s window.`;
             link.accepted = link.shown;
             restore = button?.keepsOpen === true || Boolean(result.effect?.target);

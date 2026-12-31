@@ -30,6 +30,8 @@ export interface Action {
   id: string;
   label: string;
   danger?: boolean;
+  /** The source handles this opening in its own window, not in Telegram. */
+  requiresDesktop?: boolean;
   /** For choices such as "Not now", which a required question must not hold back. */
   skipsRequired?: boolean;
 }

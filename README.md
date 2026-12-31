@@ -99,7 +99,7 @@ The bridge uses the published [owner command](https://github.com/infinitary-labs
 
 ## Files
 
-Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder and are never opened by it.
+Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files.
 
 ### Optional local Telegram Bot API server
 

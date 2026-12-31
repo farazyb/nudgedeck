@@ -23,6 +23,8 @@ export interface CoreOptions {
   renderer: Renderer;
   connect?: Context['connect'];
   extensions?: Extension[];
+  /** The temporary bot listener may send pairing messages but must not consume service work. */
+  pairingOnly?: boolean;
   log?: Log;
   now?: () => number;
   /** How long one request for updates waits. */
@@ -72,17 +74,27 @@ export class Core {
   }
 
   async start(): Promise<void> {
-    dropPictures(this.ctx);
-    dropUnheld(this.ctx);
-    dropPartialDownloads(this.ctx.home);
     const extensions = this.options.extensions ?? [];
-    for (const { key } of this.ctx.store.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'owner-extension:%'")) {
-      const source = key.slice('owner-extension:'.length);
-      if (extensions.some((ext) => ext.name === source && ext.ownerSession === generation(this.ctx.store))) continue;
-      for (const { id } of this.ctx.store.all<{ id: number }>("SELECT id FROM cards WHERE source=? AND status='open'", source)) {
-        closeCard(this.ctx, id, 'This connection is no longer enabled.');
-      }
-      this.ctx.store.run('DELETE FROM events WHERE source=?', source);
+    if (!this.options.pairingOnly) {
+      const { store } = this.ctx;
+      store.tx(() => {
+        for (const { key } of store.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'owner-extension:%'")) {
+          const source = key.slice('owner-extension:'.length);
+          if (extensions.some((ext) => ext.name === source && ext.ownerSession === generation(store))) continue;
+          // Disabling a grant discards relay jobs, not the owner's received files. Runs can only claim jobs after this transaction.
+          store.run(`DELETE FROM replies WHERE pending=1 AND id IN (
+            SELECT json_extract(payload,'$.target.replyId') FROM jobs WHERE kind='download' AND json_extract(payload,'$.ownerSource')=?)`, source);
+          store.run(`DELETE FROM jobs WHERE json_extract(payload,'$.ownerSource')=? OR (
+            kind IN ('card','prompt','review','sent') AND json_extract(payload,'$.id') IN (SELECT id FROM cards WHERE source=?))`, source, source);
+          store.run('DELETE FROM events WHERE source=?', source);
+          for (const { id } of store.all<{ id: number }>("SELECT id FROM cards WHERE source=? AND status='open'", source)) {
+            closeCard(this.ctx, id, 'This connection is no longer enabled.');
+          }
+        }
+      });
+      dropPictures(this.ctx);
+      dropUnheld(this.ctx);
+      dropPartialDownloads(this.ctx.home);
     }
     for (const extension of extensions) {
       if (extension.ownerSession !== undefined && generation(this.ctx.store) !== extension.ownerSession) continue;
@@ -94,12 +106,15 @@ export class Core {
     const ready = (): boolean => this.ready;
     const failed = deliveryFailed(this.ctx);
     this.running.push(
-      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed),
-      runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed),
+      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed, this.options.pairingOnly),
     );
-    if (this.commands.size || this.ctx.store.get("SELECT 1 FROM meta WHERE key LIKE 'owner-extension:%'")) enqueue(this.ctx, 'commands', {}, { once: true });
-    this.flushAlbums(listeners, 0);
-    this.loops.push(this.poll(listeners), this.dispatch());
+    if (!this.options.pairingOnly) {
+      this.running.push(runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed));
+      if (this.commands.size || this.ctx.store.get("SELECT 1 FROM meta WHERE key LIKE 'owner-extension:%'")) enqueue(this.ctx, 'commands', {}, { once: true });
+      this.flushAlbums(listeners, 0);
+      this.loops.push(this.dispatch());
+    }
+    this.loops.push(this.poll(listeners));
   }
 
   /** Ends every wait, ahead of `stop`, so callers can still be answered. */
@@ -149,6 +164,7 @@ export class Core {
       stopping: this.abort.signal,
       available,
       filesDirectory: filesPath,
+      fileSendLimit: () => ctx.connect().sendLimit,
       state: (key) => ctx.store.meta(stateKey(key)),
       save: (key, value) => ctx.store.setMeta(stateKey(key), value),
       atomic: (work) => ctx.store.tx(work),
@@ -193,7 +209,7 @@ export class Core {
           connected();
           const card = ref(options?.card);
           const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
-          return say(ctx, text, { head, origin, card, ownerSession, replyTo: options?.replyTo });
+          return say(ctx, text, { head, origin, card, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, replyTo: options?.replyTo });
         }),
       sendFiles: async (origin, paths, options) => {
         // Read together, so no disconnect falls between finding the bot set up and counting.
@@ -201,7 +217,7 @@ export class Core {
           connected();
           return { since: disconnects(ctx.store), card: ref(options?.card) };
         });
-        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since, ownerSession, extensionFiles: ownerSession === undefined ? undefined : filesPath(), key: options?.key && stateKey(`file:${options.key}`) });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, extensionFiles: ownerSession === undefined ? undefined : filesPath(), key: options?.key && stateKey(`file:${options.key}`) });
       },
       delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
       listen: (handler, options) => {
@@ -255,6 +271,7 @@ export class Core {
     return {
       messages: () => [...this.listening].filter(([, l]) => l.messages && (l.ownerSession === undefined || l.ownerSession === generation(this.ctx.store))).map(([source]) => source),
       hears: (source) => this.listening.has(source),
+      grant: (source) => this.listening.get(source)?.ownerSession,
       command: (name) => this.commands.get(name)?.handler,
       describe: () => [...this.commands].map(([name, c]) => ({ name, description: c.description })),
     };
@@ -320,7 +337,7 @@ export class Core {
         // The token may have been replaced while this update was on its way; inside the transaction,
         // no new pairing can begin between this check and acting on it.
         if (botId(ctx.home.token() ?? '') !== bot) return;
-        after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET));
+        after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET), this.options.pairingOnly);
         ctx.store.setMeta(offset, next);
       });
     } catch (error) {

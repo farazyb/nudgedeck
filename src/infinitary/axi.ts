@@ -30,7 +30,7 @@ export interface Axi {
 type ReadChannel = 'inf:conversation:thread' | 'inf:cards:list' | 'inf:cards:places' | 'inf:cards:past' | 'inf:cards:thread' | 'inf:cards:picture' | 'inf:cards:file' | 'inf:tasks:board';
 type WriteChannel = 'inf:cards:act' | 'inf:cards:note-done' | 'inf:cards:reply' | 'inf:converse' | 'inf:task:steer' | 'inf:task:run';
 
-export function ownerCommand(path: string | undefined, scratch: string, signal?: AbortSignal): Axi {
+export function ownerCommand(path: string | undefined, scratch: string, signal?: AbortSignal, authorized?: () => boolean): Axi {
   async function invoke<T>(channel: ReadChannel | WriteChannel, args: unknown[]): Promise<T> {
     if (!path) throw new Refused(NOT_FOUND);
     signal?.throwIfAborted();
@@ -42,6 +42,9 @@ export function ownerCommand(path: string | undefined, scratch: string, signal?:
         await writeFile(input, JSON.stringify(args), { mode: 0o600 });
         flags.push('--input', input);
       }
+      // Preparing the request yields; a grant checked by the caller may have expired since.
+      signal?.throwIfAborted();
+      if (authorized && !authorized()) throw new Refused('The Telegram owner or bridge grant changed. Nothing was sent to Infinitary.');
       return await new Promise<T>((resolve, reject) => {
         execFile(path, flags, { signal, timeout: 25_000, maxBuffer: 96 * 1024 * 1024 }, (failure, stdout, stderr) => {
           let result: { channel?: string; value?: T; error?: string; code?: string } | undefined;

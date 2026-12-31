@@ -5,9 +5,9 @@ import { changed, loadCard, view, type Context, type LoadedCard } from './contex
 import { emptyDraft } from './draft.ts';
 import type { OwnerEvent } from './extension.ts';
 import { cut } from './layout.ts';
-import type { FileRef, Origin } from './model.ts';
+import { actionsOf, type FileRef, type Origin } from './model.ts';
 import { attachment, fileName, megabytes, targetPath, words, type Attachment } from './incoming.ts';
-import { nextChoice, owner, pairingState, tryPairing, type Owner } from './owner.ts';
+import { generation, nextChoice, owner, pairingState, tryPairing, type Owner } from './owner.ts';
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
@@ -19,6 +19,7 @@ export interface Listeners {
   messages(): string[];
   /** Sources that hear answers and replies on their own cards. */
   hears(source: string): boolean;
+  grant(source: string): number | undefined;
   command(name: string): ((argument: string) => Promise<string | void>) | undefined;
   describe(): { name: string; description: string }[];
 }
@@ -45,16 +46,20 @@ interface Download {
   /** Captions of files too large to fetch. */
   refused: string[];
   target: Target;
+  ownerSource?: string;
+  ownerSession?: number;
 }
 
 /** A file's own words, when the file itself did not get through. */
 const lost = (file: Attachment): string => (file.words ? `About ${fileName(file.name)}, which was not received: ${file.words}` : '');
 
 /** Returns work for after the update is committed, such as stopping a button's spinner, to be done by the bot that received it. */
-export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void): ((telegram: Telegram) => Promise<void>) | undefined {
+export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void, pairingOnly = false): ((telegram: Telegram) => Promise<void>) | undefined {
   const who = owner(ctx.store);
   const isOwner = (from?: { id: number }, chat?: { id: number; type: string }): boolean =>
     Boolean(who && from && chat && from.id === who.userId && chat.id === who.chatId && chat.type === 'private');
+
+  if (pairingOnly && (!update.message || isOwner(update.message.from, update.message.chat))) return undefined;
 
   if (update.callback_query) {
     const query = update.callback_query;
@@ -103,9 +108,9 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
 function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
   const moved = previous?.chatId !== who.chatId;
   // Ahead of what tools queued before the move, so a follow-up finds its question to reply to.
-  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`, { ahead: true });
-  if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId });
-  enqueue(ctx, 'commands', {});
+  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`, { ahead: true, pairing: true });
+  if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId, pairing: true });
+  enqueue(ctx, 'commands', { pairing: true });
   if (!moved) return;
   // A new owner has seen none of the open questions, so each is drawn and sent again, unpicked.
   for (const card of ctx.store.all<{ id: number; version: number }>("SELECT id, version FROM cards WHERE status='open' ORDER BY id")) {
@@ -159,6 +164,7 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
     else if (kind === 'w') enqueue(ctx, 'prompt', { id, version, question: Number(rest[2]) });
     else if (kind === 'b') cancelReview(ctx, card);
     else if (kind === 'a' || kind === 'y') {
+      if (actionsOf(card.data)[Number(rest[2])]?.requiresDesktop) return { text: 'Use this button in Infinitary’s window. Nothing was sent.', show_alert: true };
       const result =
         kind === 'a'
           ? pressAction(ctx, card, Number(rest[2]))
@@ -225,6 +231,10 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
       : undefined;
     const card = repliedTo?.card_id ? loadCard(ctx, repliedTo.card_id) : undefined;
 
+    if (card && ctx.store.meta(`owner-extension:${card.source}`) !== undefined && listeners.grant(card.source) !== generation(ctx.store)) {
+      say(ctx, 'This connection is no longer enabled. Nothing was passed on.', { replyTo: at });
+      return;
+    }
     if (card && repliedTo!.role === 'prompt') {
       // A prompt belongs to the version it asked about; words written to it never reach another.
       if (card.status !== 'open' || card.version !== repliedTo!.version) {
@@ -270,7 +280,9 @@ const CLOSED_PROMPT = 'That question no longer takes answers, so your words were
 
 /** Downloads first when there are files; the words are applied once every file is settled. */
 function finish(ctx: Context, listeners: Listeners, download: Download): void {
-  if (download.files.length) enqueue(ctx, 'download', download, { lane: 'downloads' });
+  const source = download.target.kind === 'message' ? download.target.source : loadCard(ctx, download.target.card)?.source;
+  const grant = source === undefined ? undefined : listeners.grant(source);
+  if (download.files.length) enqueue(ctx, 'download', { ...download, ownerSource: grant === undefined ? undefined : source, ownerSession: grant }, { lane: 'downloads' });
   else apply(ctx, listeners, download.target, [], download.refused);
 }
 
@@ -317,6 +329,7 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
 
 export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
   async function download(job: Download, work: Work): Promise<void> {
+    if (job.ownerSource !== undefined && listeners.grant(job.ownerSource) !== job.ownerSession) return;
     const saved: FileRef[] = [];
     const missed: Attachment[] = [];
     // Said only once every file is settled, so a retry does not say it twice.

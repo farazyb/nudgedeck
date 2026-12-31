@@ -1,22 +1,31 @@
 /* Intent: the approved Infinitary bridge part sends only front cards, mirrors their lifecycle and keeps owner actions outside MCP. */
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { PNG } from 'pngjs';
 import { test, type TestContext } from 'node:test';
 import { infinitaryExtension } from '../src/infinitary/bridge.ts';
 import { BrowserRenderer } from '../src/core/render/renderer.ts';
 import { attachments } from '../src/infinitary/files.ts';
 import { Home } from '../src/core/config.ts';
+import { startService } from '../src/cli/service.ts';
+import { CLOUD_SEND_LIMIT } from '../src/core/telegram.ts';
+import { installedBrowsers } from '../src/core/render/browser.ts';
+import { Store } from '../src/core/store.ts';
+import { ownerCommand } from '../src/infinitary/axi.ts';
+import { offerInfinitary } from '../src/infinitary/setup.ts';
 import { diagnose } from '../src/infinitary/diagnostic.ts';
-import { startPairing } from '../src/core/owner.ts';
-import { OWNER, STRANGER } from './fake-telegram.ts';
-import { world } from './helpers.ts';
+import { generation, handOver, startPairing } from '../src/core/owner.ts';
+import { FakeTelegram, OWNER, STRANGER, TOKEN } from './fake-telegram.ts';
+import { plainRenderer, world } from './helpers.ts';
 
 const initial = JSON.parse(readFileSync(new URL('./fixtures/infinitary-front-card.json', import.meta.url), 'utf8'));
+const pictureId = 'c0ffee12-1234567890abcdef1234567890abcdef';
+const pictureFilename = `${pictureId}.png`;
 const editedOffer = 'aed48725-beed-4e73-8ead-0485bb029756';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const OUT = process.env.NUDGEDECK_BRIDGE_EVIDENCE;
@@ -49,6 +58,7 @@ function replay(t: TestContext) {
       { ...initial, id: 'card-assembly-row', title: 'Automation row', place: 'inside', actions: [{ id: 'row', label: 'Approve automation row' }] },
     ],
     threads: {} as Record<string, unknown[]>,
+    pictures: {} as Record<string, { contentType: string; data: string }>,
     rounds: [] as unknown[],
     problem: '', refuseTask: false, holdReply: false,
   };
@@ -63,6 +73,22 @@ function replay(t: TestContext) {
   };
   save();
   return { dir, exe, state, save, requests, extension: infinitaryExtension({ ownerSession: 1, command: exe, interval: 180 }) };
+}
+
+function addRoutePicture(app: ReturnType<typeof replay>) {
+  const map = new PNG({ width: 96, height: 48 });
+  for (let y = 0; y < map.height; y++) {
+    for (let x = 0; x < map.width; x++) {
+      const stop = [16, 40, 64, 82].some((at) => Math.abs(x - at) <= 3 && Math.abs(y - 23) <= 5);
+      map.data.set(stop || (x >= 12 && x <= 85 && Math.abs(y - 23) <= 2) ? [26, 117, 186, 255] : [238, 246, 245, 255], (y * map.width + x) * 4);
+    }
+  }
+  const bytes = PNG.sync.write(map);
+  app.state.pictures[pictureFilename] = { contentType: 'image/png', data: bytes.toString('base64') };
+  const card = app.state.cards[0];
+  card.pictures = [{ id: pictureId, alt: 'Evening route with four marked stops', sha256: hash(bytes) }];
+  card.body += `<figure><img src="app-frame://images/${pictureFilename}" alt="Evening route with four marked stops" width="96" height="48"><figcaption>Evening route with four marked stops.</figcaption></figure>`;
+  app.save();
 }
 
 async function tapWhen(it: Awaited<ReturnType<typeof world>>, label: string | RegExp) {
@@ -85,12 +111,26 @@ function inspectChat(it: Awaited<ReturnType<typeof world>>) {
 
 test('front card uses Index, refuses stale buttons, preserves an unseen action, and forwards the shown offer and thread', async (t) => {
   const app = replay(t);
+  addRoutePicture(app);
+  app.state.cards[0].actions.push({ id: 'open-route-browser', label: 'Open route browser', effect: { kind: 'open', target: 'browser' } });
+  app.save();
   const it = await use(t, app, true);
   await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Keep the updated map'), 'the front map card');
   const old = it.fake.button('Keep the updated map');
-  assert.deepEqual(it.fake.buttons().filter((b) => b.data.startsWith('a:')).map((b) => b.text), ['Keep the updated map']);
+  assert.deepEqual(it.fake.buttons().filter((b) => b.data.startsWith('a:')).map((b) => b.text), ['Keep the updated map', 'Open route browser']);
   const rich = it.fake.sent('sendRichMessage')[0];
   assert.ok(Object.values(rich.files).some((file) => file.bytes.readUInt32BE(16) === 1080), 'Index is drawn at 360 CSS px and 3×');
+  assert.deepEqual(app.requests('inf:cards:picture').map((row) => row.args), [[pictureFilename]]);
+  assert.ok(Object.values(rich.files).some(({ bytes }) => {
+    const { data } = PNG.sync.read(bytes);
+    for (let p = 0; p < data.length; p += 4) {
+      if (data[p] === 26 && data[p + 1] === 117 && data[p + 2] === 186) return true;
+    }
+    return false;
+  }), 'the blue route from the owner picture is present in the rendered card');
+  await tapWhen(it, 'Open route browser');
+  await it.fake.until(() => it.fake.sent('answerCallbackQuery').some((row) => row.params.text?.includes('Infinitary’s window')), 'native-only notice');
+  assert.deepEqual(app.requests('inf:cards:act'), []);
   for (const [i, file] of Object.values(rich.files).entries()) proof(`index-card-${i}.png`, file.bytes);
   proof('index-card-chat.json', JSON.stringify(inspectChat(it), null, 2));
 
@@ -106,12 +146,16 @@ test('front card uses Index, refuses stale buttons, preserves an unseen action, 
   it.fake.send(OWNER, { text: 'Does the printout still show the evening run?' }, old.messageId);
   await it.fake.until(() => app.requests('inf:cards:reply').length, 'the reply at the owner command');
   assert.deepEqual(app.requests('inf:cards:reply')[0].args, [initial.id, { text: 'Does the printout still show the evening run?' }]);
-  app.state.threads[initial.id] = [{ id: 'map-thread-12', cardId: initial.id, who: 'crewmate', text: 'Yes, the evening run stays on the printout.', at: 1798391980606 }];
+  app.state.threads[initial.id] = [
+    { id: 11, cardId: initial.id, who: 'crewmate', text: 'I revised the printout choices.', at: 1798391980605,
+      revision: { lifecycleId: initial.lifecycleId, offerId: editedOffer, previousOfferId: initial.offerId, released: true, targets: [{ id: 1, label: 'Print choices', region: 'buttons' }], removed: 0 } },
+    { id: 12, cardId: initial.id, who: 'crewmate', text: 'Yes, the evening run stays on the printout.', at: 1798391980606 },
+  ];
   app.save();
   await it.fake.until(() => it.fake.texts().some((line) => line.includes('the evening run stays')), 'the author reply in Telegram');
   assert.equal(inspectChat(it).find((row) => row.text?.includes('the evening run stays'))?.reply, old.messageId);
 
-  app.state.cards[0] = { ...app.state.cards[0], offerId: editedOffer, actions: [{ id: 'scope-recheck', label: 'Double-check print coverage', variant: 'danger', default: true, effect: { kind: 'new-map-check' } }] };
+  app.state.cards[0] = { ...app.state.cards[0], offerId: editedOffer, actions: [{ id: 'scope-recheck', label: 'Double-check print coverage', variant: 'secondary', confirmDiscard: true, default: true, effect: { kind: 'new-map-check' } }] };
   app.save();
   await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Double-check print coverage'), 'the new button kind');
   assert.ok(!it.fake.buttons().some((b) => b.text === old.text));
@@ -135,7 +179,7 @@ test('front card uses Index, refuses stale buttons, preserves an unseen action, 
   assert.equal(shown.offerId, editedOffer);
   assert.equal(shown.lifecycleId, initial.lifecycleId);
   await it.fake.until(() => !it.fake.buttons().length, 'answers removed the buttons');
-  proof('card-lifecycle.json', JSON.stringify({ requests: app.requests(), chat: inspectChat(it) }, null, 2));
+  proof('card-lifecycle.json', JSON.stringify({ requests: app.requests(), chat: inspectChat(it), notices: it.fake.sent('answerCallbackQuery').flatMap((call) => call.params.text ? [call.params.text] : []) }, null, 2));
 });
 
 test('a computer answer closes Telegram, while MCP and hook hosts cannot read or act on the Infinitary card', async (t) => {
@@ -237,10 +281,11 @@ test('card files are read in pieces and arrive unchanged; a bad digest is report
   const bytes = routePdf(1024 * 1024 + 128);
   writeFileSync(join(app.dir, 'route-file.pdf'), bytes);
   const offered = { id: 'route-files-1234567890abcdef1234567890abcdef', name: 'Evening route map.pdf', bytes: bytes.length, sha256: hash(bytes), path: '/kept/card-file' };
-  app.state.cards[0].files = [offered];
+  app.state.cards[0].files = [offered, { ...offered, id: 'large-route-package', name: 'Route survey archive.zip', bytes: CLOUD_SEND_LIMIT + 1024 * 1024 }];
   app.save();
   const it = await use(t, app);
   await it.fake.until(() => it.fake.sent('sendDocument').length === 1, 'the checked route file');
+  await it.fake.until(() => it.fake.texts().some((line) => line.includes('Route survey archive.zip is 51.0 MB')), 'oversized file refusal before download');
   const file = it.fake.sent('sendDocument')[0].files.document;
   assert.equal(file.name, 'Evening route map.pdf');
   assert.equal(hash(file.bytes), offered.sha256);
@@ -268,6 +313,49 @@ test('card files are read in pieces and arrive unchanged; a bad digest is report
   assert.equal(reply.text, 'Keep this with the decision.');
   assert.equal(hash(Buffer.from(reply.attachedFiles[0].data, 'base64')), hash(telegramPdf));
   proof('card-files.json', JSON.stringify({ reads: app.requests('inf:cards:file'), sent: { name: file.name, digest: hash(file.bytes) }, received: { name: attachedFiles[0].name, digest: hash(telegramPdf) }, threadAttachment: reply.attachedFiles[0].name, chat: inspectChat(it) }, null, 2));
+});
+
+test('a file refused by cloud preflight becomes readable after switching the same owner to the local Bot API', async (t) => {
+  const app = replay(t);
+  const cloud = await FakeTelegram.start();
+  const local = await FakeTelegram.start();
+  const home = new Home(mkdtempSync(join(tmpdir(), 'nudgedeck-local-bridge-')));
+  let service: Awaited<ReturnType<typeof startService>> | undefined;
+  t.after(async () => {
+    await service?.close();
+    await cloud.stop();
+    await local.stop();
+    rmSync(home.dir, { recursive: true, force: true });
+  });
+  const binary = join(home.dir, 'telegram-bot-api');
+  writeFileSync(binary, `#!${process.execPath}\n${readFileSync(new URL('./fixtures/local-bot-api.mjs', import.meta.url), 'utf8')}`, { mode: 0o700 });
+  writeFileSync(join(home.dir, 'local-peer'), local.url);
+  home.saveConfig({ apiBase: cloud.url, port: 0, localApiBinary: binary, localApi: false });
+  home.saveToken(TOKEN);
+  home.saveLocalCredentials('1234567', randomBytes(16).toString('hex'));
+  const truncated = routePdf(128);
+  writeFileSync(join(app.dir, 'route-file.pdf'), truncated);
+  const offered = { id: 'route-survey-archive', name: 'Route survey archive.pdf', bytes: CLOUD_SEND_LIMIT + 1024 * 1024, sha256: hash(truncated) };
+  app.state.cards[0].files = [offered];
+  app.save();
+  const options = { renderer: plainRenderer, pollSeconds: 1, extensions: [app.extension] };
+  service = await startService(home, options);
+  const { code } = startPairing(service.core.ctx.store, Date.now());
+  cloud.send(OWNER, { text: `/start ${code}` });
+  await cloud.until(() => cloud.texts().some((line) => line.includes('You are now the owner')), 'the cloud pairing welcome');
+  await service.close();
+  service = await startService(home, options);
+  await cloud.until(() => cloud.texts().some((line) => /Telegram accepts up to 50\.0 MB/.test(line)), 'cloud preflight refused the declared size');
+  assert.deepEqual(app.requests('inf:cards:file'), []);
+  await service.close();
+  service = undefined;
+
+  home.saveConfig({ localApi: true });
+  service = await startService(home, options);
+  await local.until(() => local.texts().some((line) => line.includes('did not match the card’s file description')), 'local mode checked the file but refused its truncated bytes');
+  assert.deepEqual(app.requests('inf:cards:file').map(({ args }) => args), [[initial.id, offered.id, 0]]);
+  assert.deepEqual(local.sent('sendDocument'), []);
+  proof('active-file-limit.json', JSON.stringify({ cloud: cloud.texts().find((line) => /Telegram accepts/.test(line)), local: local.texts().find((line) => /file description/.test(line)), reads: app.requests('inf:cards:file') }, null, 2));
 });
 
 test('attachments move only excess bytes out of the contract’s inline budgets and keep the original digest', async (t) => {
@@ -339,10 +427,183 @@ test('the read-only diagnostic draws and hashes a front card but reports no titl
   app.state.cards[0].files = [{ id: 'route-files-1234567890abcdef1234567890abcdef', name: 'Evening route map.pdf', bytes: bytes.length, sha256: hash(bytes), path: '/kept/card-file' }];
   app.save();
   const installed = process.env.NUDGEDECK_PACKED_CLI;
+  const browser = installedBrowsers()[0];
+  assert.ok(browser, 'the project checks require a Chromium-family browser');
+  const used = join(app.dir, 'configured-browser-used');
+  const wrapper = join(app.dir, 'configured-browser');
+  const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+  writeFileSync(wrapper, `#!/bin/sh\ntouch ${quote(used)}\nexec ${quote(browser)} "$@"\n`, { mode: 0o700 });
+  const configured = new Home(join(app.dir, 'config-home'));
+  configured.saveConfig({ browserPath: wrapper, theme: 'dark' });
+  const config = join(configured.dir, 'config.json');
+  const before = readFileSync(config);
+  chmodSync(configured.dir, 0o750);
   const report = installed ? JSON.parse((await promisify(execFile)(process.execPath, [installed, 'check-infinitary'], {
-    env: { ...process.env, PATH: `${app.dir}:${process.env.PATH}` },
-  })).stdout) : await diagnose(app.dir, app.exe);
+    env: { ...process.env, PATH: `${app.dir}:${process.env.PATH}`, NUDGEDECK_HOME: configured.dir },
+  })).stdout) : await diagnose(app.dir, app.exe, configured.dir);
+  assert.ok(existsSync(used), 'the diagnostic used the configured browser');
+  assert.deepEqual(readFileSync(config), before);
+  assert.equal(statSync(configured.dir).mode & 0o777, 0o750);
   assert.deepEqual(report, { format: 1, launch: 'found', command: 'reachable', frontCards: 1, drawing: 'passed', file: 'verified' });
   assert.deepEqual(app.requests().map((row) => row.channel), ['inf:cards:file']);
   proof('read-only-diagnostic.json', JSON.stringify(report, null, 2));
+});
+
+test('setup grants the shown owner, pairing leaves queued work alone, and opt-out stops the queued relay', async (t) => {
+  const app = replay(t);
+  const fake = await FakeTelegram.start();
+  const home = new Home(mkdtempSync(join(tmpdir(), 'nudgedeck-grant-')));
+  let service: Awaited<ReturnType<typeof startService>> | undefined;
+  const children: ReturnType<typeof spawn>[] = [];
+  const exits: Promise<unknown>[] = [];
+  t.after(async () => {
+    for (const child of children) child.kill();
+    await Promise.all(exits);
+    await service?.close();
+    await fake.stop();
+    rmSync(home.dir, { recursive: true, force: true });
+  });
+  home.saveConfig({ apiBase: fake.url, port: 0 });
+  const cli = (verb: string) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', verb], {
+      env: { ...process.env, NUDGEDECK_HOME: home.dir, PATH: `${app.dir}:${process.env.PATH}` },
+    });
+    children.push(child);
+    let screen = '';
+    child.stdout.on('data', (data) => screen += data);
+    child.stderr.on('data', (data) => screen += data);
+    const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
+    exits.push(exited);
+    const show = async (pattern: RegExp) => {
+      await fake.until(() => pattern.test(screen), pattern.source);
+      return screen.match(pattern)!;
+    };
+    return { child, show, exited, screen: () => screen };
+  };
+  const setup = cli('setup');
+  await setup.show(/Bot token:/);
+  setup.child.stdin.write(`${TOKEN}\n`);
+  const [, code] = await setup.show(/\n {4}([A-Z0-9]{4}-[A-Z0-9]{4})\n/);
+  fake.send(OWNER, { text: `/start ${code}` });
+  await setup.show(/light or dark\?/);
+  setup.child.stdin.write('dark\n');
+  await setup.show(/Use Telegram’s local Bot API server\?/);
+  setup.child.stdin.write('n\n');
+  await setup.show(/Connect your Infinitary cards[^\n]*Sam, this Telegram owner\?/);
+  setup.child.stdin.write('y\n');
+  await setup.show(/automatically when you log in\?/);
+  setup.child.stdin.write('n\n');
+  assert.equal(await setup.exited, 0);
+  const settings = join(home.dir, 'infinitary.json');
+  const granted = new Store(home.database);
+  const session = generation(granted);
+  granted.close();
+  assert.deepEqual(JSON.parse(readFileSync(settings, 'utf8')), { enabled: true, command: app.exe, ownerSession: session });
+  proof('setup-enabled.txt', setup.screen().replaceAll(TOKEN, '[test token removed]').replaceAll(code, '[pairing code removed]'));
+
+  const options = { renderer: plainRenderer, pollSeconds: 1 };
+  service = await startService(home, options);
+  await fake.until(() => fake.buttons().some((button) => button.text === 'Keep the updated map'), 'the configured bridge mirrors its first card');
+  await service.close();
+  service = undefined;
+
+  const words = 'The archived route has not been dispatched.';
+  const staged = join(home.outgoing, 'saved-route');
+  mkdirSync(staged);
+  const bytes = routePdf(128);
+  const document = { path: join(staged, 'Route handout.pdf'), name: 'Route handout.pdf', size: bytes.length, sha256: hash(bytes) };
+  writeFileSync(document.path, bytes);
+  const local = join(home.received, 'Driver notes.pdf');
+  writeFileSync(local, bytes);
+  const fileId = fake.stored(bytes);
+  const addJob = (db: Store, kind: string, payload: object) => db.run(
+    "INSERT INTO jobs(lane,kind,payload,status,ahead) VALUES(?,?,?,'pending',0)",
+    kind === 'download' ? 'downloads' : 'chat', kind, JSON.stringify({ ...payload, ownerSource: 'infinitary', ownerSession: session }),
+  );
+  const db = new Store(home.database);
+  try {
+    addJob(db, 'text', { text: words, origin: { tool: 'Infinitary' } });
+    addJob(db, 'files', { files: [document], caption: 'Route handout', origin: { tool: 'Infinitary' } });
+    addJob(db, 'download', { stamp: 'driver-packet', files: [{ fileId, name: 'Driver notes.pdf', size: bytes.length, message: 100 }], refused: [], target: { kind: 'message', source: 'infinitary', text: 'Keep these route notes.', to: 100 } });
+    db.run('INSERT INTO events(source,payload) VALUES(?,?)', 'infinitary', JSON.stringify({ kind: 'message', text: 'Keep the earlier route notes.', files: [] }));
+  } finally { db.close(); }
+
+  const pairing = cli('move-owner');
+  await pairing.show(/\n {4}([A-Z0-9]{4}-[A-Z0-9]{4})\n/);
+  pairing.child.kill();
+  await pairing.exited;
+  const preserved = new Store(home.database);
+  try {
+    assert.equal(preserved.get<{ n: number }>("SELECT count(*) AS n FROM jobs WHERE json_extract(payload,'$.ownerSource')='infinitary'")?.n, 3);
+    assert.ok(preserved.get("SELECT 1 FROM events WHERE source='infinitary'"));
+    assert.ok(preserved.get("SELECT 1 FROM cards WHERE source='infinitary' AND status='open'"));
+  } finally { preserved.close(); }
+
+  writeFileSync(settings, JSON.stringify({ enabled: false }));
+  fake.calls.length = 0;
+  service = await startService(home, options);
+  await fake.until(() => fake.texts().some((line) => line.endsWith('This connection is no longer enabled.')) || !fake.buttons().length, 'the disabled bridge closes its card');
+  const tool = service.core.host('claude-code');
+  tool.tell({ tool: 'Claude Code' }, 'The core still sends the updated route.');
+  await fake.until(() => fake.texts().some((line) => line.endsWith('The core still sends the updated route.')), 'the unrelated chat job');
+  assert.deepEqual(fake.sent('sendDocument'), []);
+  assert.deepEqual(fake.sent('getFile'), []);
+  assert.ok(!fake.texts().includes(words));
+  assert.deepEqual(app.requests('inf:converse'), []);
+  assert.deepEqual(readFileSync(local), bytes);
+  assert.equal(service.core.ctx.store.get("SELECT 1 FROM events WHERE source='infinitary'"), undefined);
+  assert.equal(service.core.ctx.store.get("SELECT 1 FROM jobs WHERE json_extract(payload,'$.ownerSource')='infinitary'"), undefined);
+  proof('revoked-queue.json', JSON.stringify({ chat: [...fake.texts()], downloads: fake.sent('getFile').length, documents: fake.sent('sendDocument').length, localDigest: hash(readFileSync(local)) }, null, 2));
+});
+
+test('a changed Telegram owner cannot inherit setup consent or launch a prepared command', async (t) => {
+  const app = replay(t);
+  const home = new Home(join(app.dir, 'setup-home'));
+  const db = new Store(home.database);
+  t.after(() => db.close());
+  db.setMeta('owner', JSON.stringify({ userId: OWNER.id, chatId: OWNER.id, name: OWNER.first_name }));
+  db.setMeta('generation', '1');
+  const previous = process.env.PATH;
+  process.env.PATH = `${app.dir}:${previous}`;
+  const output: string[] = [];
+  try {
+    await offerInfinitary({ say: (line) => output.push(line), async yes() { handOver(db); return true; } }, home);
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  }
+  assert.ok(output.some((line) => line.includes('The Telegram owner changed.')));
+  assert.equal(existsSync(join(home.dir, 'infinitary.json')), false);
+  const session = generation(db);
+  let wasPrepared = false;
+  const launcher = ownerCommand(app.exe, app.dir, undefined, () => {
+    wasPrepared = readdirSync(app.dir).some((part) => part.startsWith('request-') && existsSync(join(app.dir, part, 'args.json')));
+    handOver(db);
+    return generation(db) === session;
+  });
+  await assert.rejects(launcher.send('inf:converse', [{ text: 'Send the old owner’s route.' }]), /grant changed/);
+  assert.ok(wasPrepared, 'the grant is checked after writing the owner request');
+  assert.deepEqual(app.requests('inf:converse'), []);
+});
+
+test('finishing an Infinitary note carries the reviewed words along with the shown version', async (t) => {
+  const app = replay(t);
+  Object.assign(app.state.cards[0], {
+    body: '<p>The route printout is ready.</p><label for="reply">Add words to the note</label><textarea id="reply" name="anything_else"></textarea>',
+    actions: [], noteDone: { label: 'Got it', restWords: 'Acknowledged', closesTask: false },
+  });
+  app.save();
+  const it = await use(t, app);
+  await tapWhen(it, /Write your answer/);
+  const instead = () => [...it.fake.chat.values()].find((m) => m.params.reply_markup?.force_reply);
+  await it.fake.until(instead, 'the note text field');
+  it.fake.send(OWNER, { text: 'The dispatch copy is ready too.' }, instead()!.id);
+  await tapWhen(it, 'Got it');
+  await tapWhen(it, 'Send: Got it');
+  await it.fake.until(() => app.requests('inf:cards:note-done').length, 'the note completion request');
+  const [id, shown, value] = app.requests('inf:cards:note-done')[0].args;
+  assert.equal(id, initial.id);
+  assert.equal(shown.offerId, initial.offerId);
+  assert.deepEqual(value, { answers: [{ name: 'anything_else', values: [], changed: true, written: 'The dispatch copy is ready too.' }] });
+  proof('note-completion.json', JSON.stringify(app.requests('inf:cards:note-done'), null, 2));
 });

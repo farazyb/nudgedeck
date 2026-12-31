@@ -11,7 +11,7 @@ export const cardFile = z.object({ id: z.string(), name: z.string(), bytes: z.nu
 export type CardFile = z.infer<typeof cardFile>;
 const action = z.object({
   id: z.string().min(1), label: z.string().min(1), variant: z.string().optional(), default: z.boolean().optional(),
-  keepsOpen: z.boolean().optional(), effect: z.looseObject({ kind: z.string().optional(), confirm: z.boolean().optional(), integration: z.string().optional() }).optional(),
+  keepsOpen: z.boolean().optional(), danger: z.boolean().optional(), confirmDiscard: z.boolean().optional(), effect: z.looseObject({ kind: z.string().optional(), confirm: z.boolean().optional(), integration: z.string().optional() }).optional(),
 });
 const card = z.object({
   id: z.string(), title: z.string(), body: z.string(), status: z.string(),
@@ -26,6 +26,7 @@ const card = z.object({
 export type AppCard = z.infer<typeof card>;
 export const TOOL = { tool: 'Infinitary', project: 'Default workspace' };
 export const NOTE_ACTION = 'note-done';
+export const nativeOnly = (button: z.infer<typeof action>) => button.effect?.kind === 'open';
 export const sha = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 export const fingerprint = (card: AppCard): string => sha(JSON.stringify(card));
 
@@ -42,7 +43,7 @@ export async function frontCards(axi: Pick<Axi, 'read'>): Promise<AppCard[]> {
 }
 
 export const thread = z.object({ messages: z.array(z.object({
-  id: z.union([z.string(), z.number()]), who: z.string(), text: z.string(), at: z.number(), revision: z.number().optional(),
+  id: z.union([z.string(), z.number()]), who: z.string(), text: z.string(), at: z.number(),
 })) });
 
 const safeText = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -63,13 +64,13 @@ const enabled = (control: Element): boolean => {
   return true;
 };
 
-function form(root: Tree.DocumentFragment): Question[] {
+function form(root: Tree.DocumentFragment, note: boolean): Question[] {
   const nodes = all(root);
   const groups = new Map<string, Element[]>();
   for (const control of nodes) {
     const name = attr(control, 'name');
     const type = attr(control, 'type')?.toLowerCase() ?? 'text';
-    if (!name || name === 'anything_else' || !enabled(control)) continue;
+    if (!name || (name === 'anything_else' && !note) || !enabled(control)) continue;
     if (!['textarea', 'select'].includes(control.tagName) && !(control.tagName === 'input' && ['text', 'radio', 'checkbox'].includes(type))) continue;
     const group = groups.get(name) ?? [];
     group.push(control);
@@ -134,46 +135,61 @@ const image = z.object({ contentType: z.enum(['image/png', 'image/jpeg', 'image/
 export async function presentation(axi: Pick<Axi, 'read'>, card: AppCard, folder: string, project?: string): Promise<CardSpec> {
   const root = parseFragment(card.body);
   const images = new Map<string, Picture>();
-  for (const [i, picture] of (card.pictures ?? []).entries()) {
-    try {
-      const read = image.parse(await axi.read('inf:cards:picture', [picture.id]));
-      const bytes = Buffer.from(read.data, 'base64');
-      if (bytes.length > 8 * 1024 * 1024 || (picture.sha256 && sha(bytes) !== picture.sha256)) continue;
-      const path = join(await mkdtemp(join(folder, 'picture-')), `image.${read.contentType.split('/')[1]}`);
-      await writeFile(path, bytes, { mode: 0o600 });
-      images.set(picture.id, { name: `picture-${i}`, caption: picture.alt, path, mime: read.contentType });
-    } catch { /* The card's own description replaces an unavailable picture. */ }
-  }
+  const declared = new Map((card.pictures ?? []).map((picture) => [picture.id, picture]));
   for (const node of all(root)) {
     if (node.tagName !== 'img') continue;
     const source = node.attrs.find((a) => a.name === 'src');
-    if (!source?.value.startsWith('app-frame://images/')) continue;
-    const kept = images.get(source.value.slice('app-frame://images/'.length));
-    const byName = kept ?? images.get(source.value.slice('app-frame://images/'.length).replace(/\.(png|jpe?g|webp)$/i, ''));
-    if (byName) source.value = `nd:${byName.name}`;
+    const filename = /^app-frame:\/\/images\/([^/]+\.(?:png|jpe?g|webp))$/i.exec(source?.value ?? '')?.[1];
+    if (!source || !filename) continue;
+    const picture = declared.get(filename) ?? declared.get(filename.replace(/\.(png|jpe?g|webp)$/i, ''));
+    if (!images.has(filename) && picture) {
+      try {
+        const read = image.parse(await axi.read('inf:cards:picture', [filename]));
+        const bytes = Buffer.from(read.data, 'base64');
+        if (bytes.length <= 8 * 1024 * 1024 && (!picture.sha256 || sha(bytes) === picture.sha256)) {
+          const path = join(await mkdtemp(join(folder, 'picture-')), `image.${read.contentType.split('/')[1]}`);
+          await writeFile(path, bytes, { mode: 0o600 });
+          images.set(filename, { name: `picture-${images.size}`, caption: picture.alt, path, mime: read.contentType });
+        }
+      } catch { /* The description replaces a picture that the owner command cannot read. */ }
+    }
+    const kept = images.get(filename);
+    if (kept) source.value = `nd:${kept.name}`;
     else if (node.parentNode) {
-      const caption = attr(node, 'alt');
+      const caption = attr(node, 'alt') || picture?.alt;
       const fallback = parseFragment(`<p>Picture unavailable${caption ? `: ${safeText(caption)}` : '.'}</p>`).childNodes[0];
       fallback.parentNode = node.parentNode;
       node.parentNode.childNodes.splice(node.parentNode.childNodes.indexOf(node), 1, fallback);
     }
   }
-  const questions = form(root);
+  const note = card.answerDone ?? card.noteDone;
+  const questions = form(root, !card.actions.length && Boolean(note));
   const actions = card.actions.map((a) => ({
     id: a.id, label: a.label, skipsRequired: !a.default,
-    danger: a.variant === 'danger' || a.effect?.confirm === true || a.effect?.integration === 'always' || /^always allow\b/i.test(a.label),
+    requiresDesktop: nativeOnly(a),
+    danger: a.danger === true || a.confirmDiscard === true || a.variant === 'danger' || a.effect?.confirm === true || a.effect?.integration === 'always' || /^always allow\b/i.test(a.label),
   }));
-  const note = card.answerDone ?? card.noteDone;
-  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, danger: false });
+  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, requiresDesktop: false, danger: false });
   return { origin: { ...TOOL, project: card.projects?.map((row) => row.key).join(', ') || project || TOOL.project }, title: card.title,
     body: serialize(root), questions, actions, pictures: [...images.values()], actionless: !actions.length };
 }
 
-export function answersOf(spec: CardSpec, fields: Record<string, FieldAnswer>) {
-  return (spec.questions ?? []).flatMap((q) => {
+interface AppAnswer {
+  name: string;
+  values: string[];
+  changed: boolean;
+  labels?: string[];
+  skipped?: true;
+  written?: string;
+}
+
+export function answersOf(spec: CardSpec, fields: Record<string, FieldAnswer>): AppAnswer[] {
+  return (spec.questions ?? []).flatMap<AppAnswer>((q) => {
     const field = fields[q.name];
     if (!field) return [];
     const { values, text, defaulted } = field;
+    // A native note reads its free-text answer from written, not the question values.
+    if (q.name === 'anything_else') return text?.trim() ? [{ name: q.name, values: [], changed: true, written: text.trim() }] : [];
     if (!values.length && text === undefined && q.kind !== 'many') return [];
     return [{ name: q.name, values: q.kind === 'text' && text !== undefined ? [text] : values,
       ...(q.kind !== 'text' && values.length ? { labels: values.map((value) => q.options?.find((o) => o.value === value)?.label ?? value) } : {}),

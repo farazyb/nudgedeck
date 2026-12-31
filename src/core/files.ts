@@ -40,7 +40,7 @@ export async function sendFiles(
   origin: Origin,
   paths: string[],
   /** `since` counts the disconnects when the bot was found set up: copying takes a while, and one meanwhile refuses them. */
-  options: { caption?: string; card?: CardRef; since: number; ownerSession?: number; key?: string; extensionFiles?: string },
+  options: { caption?: string; card?: CardRef; since: number; ownerSession?: number; ownerSource?: string; key?: string; extensionFiles?: string },
 ): Promise<SendFilesResult> {
   const limit = ctx.connect().sendLimit;
   const prior = options.key ? ctx.store.meta(options.key) : undefined;
@@ -105,16 +105,16 @@ export async function sendFiles(
       return;
     }
     if (options.key) ctx.store.setMeta(options.key, JSON.stringify(refused));
-    const ownerSession = options.ownerSession;
+    const { ownerSession, ownerSource } = options;
     const full = options.caption ? `${head}\n${options.caption}` : head;
     // A longer note than a caption holds goes first as its own message.
     const fits = full.length <= CAPTION;
-    if (!fits && sent.length) queued.push(...say(ctx, options.caption!, { head, origin, card, ownerSession }));
+    if (!fits && sent.length) queued.push(...say(ctx, options.caption!, { head, origin, card, ownerSession, ownerSource }));
     for (let i = 0; i < sent.length; i += GROUP) {
       const last = i + GROUP >= sent.length;
-      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), originals: from.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card, ownerSession }));
+      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), originals: from.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card, ownerSession, ownerSource }));
     }
-    for (const notice of notices) say(ctx, notice, { head, origin, card, ownerSession });
+    for (const notice of notices) say(ctx, notice, { head, origin, card, ownerSession, ownerSource });
   });
   return { sent, refused, queued };
 }
