@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 /* Anyone but the owner is dropped here, before anything else looks at an update. */
 import { confirmAction, cancelReview, pickOption, pressAction, writeAnswer } from './cards.ts';
 import { changed, loadCard, view, type Context, type LoadedCard } from './context.ts';
@@ -5,12 +6,12 @@ import { emptyDraft } from './draft.ts';
 import type { OwnerEvent } from './extension.ts';
 import { cut } from './layout.ts';
 import type { FileRef, Origin } from './model.ts';
-import { attachment, fileName, megabytes, RECEIVE_LIMIT, targetPath, words, type Attachment } from './incoming.ts';
+import { attachment, fileName, megabytes, targetPath, words, type Attachment } from './incoming.ts';
 import { nextChoice, owner, pairingState, tryPairing, type Owner } from './owner.ts';
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
-import { NetworkError, type CallbackQuery, type Message, type Telegram, type TgFile, type Update } from './telegram.ts';
+import { type CallbackQuery, type Message, type Telegram, type TgFile, type Update } from './telegram.ts';
 
 /** What bridges and hooks add to the chat. */
 export interface Listeners {
@@ -190,7 +191,8 @@ interface MessageRow {
 export function take(ctx: Context, listeners: Listeners, messages: Message[], order: number): void {
   const first = messages.find((m) => m.reply_to_message) ?? messages[0];
   const all = messages.flatMap((m) => attachment(m) ?? []);
-  const tooBig = all.filter((f) => (f.size ?? 0) > RECEIVE_LIMIT);
+  const limit = ctx.connect().receiveLimit;
+  const tooBig = all.filter((f) => (f.size ?? 0) > limit);
   const files = all.filter((f) => !tooBig.includes(f));
   // The words that are not a file's caption; each caption travels with its file.
   const text = messages
@@ -205,7 +207,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
 
   ctx.store.tx(() => {
     for (const file of tooBig) {
-      say(ctx, `${fileName(file.name)} is ${megabytes(file.size!)}. A Telegram bot can receive up to 20 MB, so it was not passed on. It is still in this chat.`, {
+      say(ctx, `${fileName(file.name)} is ${megabytes(file.size!)}. A Telegram bot can receive up to ${limit / (1024 * 1024)} MB, so it was not passed on. It is still in this chat.`, {
         replyTo: at,
       });
     }
@@ -273,30 +275,31 @@ function finish(ctx: Context, listeners: Listeners, download: Download): void {
 }
 
 /** `saved` are the files that arrived and `missed` the captions of those that did not. */
-function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRef[], missed: string[]): void {
+function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRef[], missed: string[]): boolean {
   const plain = target.text;
   const text = [plain, ...saved.map((f) => f.caption), ...missed].filter(Boolean).join('\n');
   if (target.kind === 'message') {
     if (text || saved.length) emit(ctx, target.source, { kind: 'message', text, files: saved });
-    return;
+    return Boolean(text || saved.length);
   }
   const card = loadCard(ctx, target.card);
-  if (!card) return;
+  if (!card) return false;
   if (target.kind === 'write') {
     // Nothing that was meant as the answer arrived, so the earlier one stands.
-    if (!plain && !saved.length) return;
+    if (!plain && !saved.length) return false;
     if (card.status !== 'open' || card.version !== target.version) {
       say(ctx, CLOSED_PROMPT, { replyTo: target.to });
-      return;
+      return false;
     }
     if (!writeAnswer(ctx, card, target.question, text, saved, target.order)) {
       say(ctx, 'You answered that question again since, so this was not added.', { replyTo: target.to });
+      return false;
     }
-    return;
+    return true;
   }
   if (!text && !saved.length) {
     ctx.store.run('DELETE FROM replies WHERE id=?', target.replyId);
-    return;
+    return false;
   }
   ctx.store.run('UPDATE replies SET text=?, files=?, pending=0 WHERE id=?', text, JSON.stringify(saved), target.replyId);
   changed(ctx, card.id);
@@ -309,6 +312,7 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
       card: { id: card.id, version: card.version },
     });
   }
+  return true;
 }
 
 export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
@@ -317,26 +321,32 @@ export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
     const missed: Attachment[] = [];
     // Said only once every file is settled, so a retry does not say it twice.
     const why: string[] = [];
-    for (const file of job.files) {
-      if (!work.current()) return;
-      const name = fileName(file.name);
-      try {
-        const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
-        const info = await work.telegram.call<TgFile & { file_path: string }>('getFile', { file_id: file.fileId });
+    let kept = false;
+    try {
+      for (const file of job.files) {
         if (!work.current()) return;
-        const got = await work.telegram.download(info.file_path, target);
-        if (file.size !== undefined && got.size !== file.size) throw new NetworkError('the file arrived incomplete');
-        saved.push({ name, path: target, ...got, ...(file.words ? { caption: file.words } : {}) });
-      } catch (error) {
-        if (retryable(error)) throw error;
-        missed.push(file);
-        why.push(`${name} could not be received and was not passed on. ${errorText(error)}`);
+        const name = fileName(file.name);
+        try {
+          const limit = work.telegram.receiveLimit;
+          if ((file.size ?? 0) > limit) throw new Error(`It is ${megabytes(file.size!)}; the active download limit is ${limit / (1024 * 1024)} MB. It is still in this chat.`);
+          const info = await work.telegram.call<TgFile & { file_path: string }>('getFile', { file_id: file.fileId });
+          if (!work.current()) return;
+          const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
+          const got = await work.telegram.download(info.file_path, target, file.size ?? info.file_size);
+          saved.push({ name, path: target, ...got, ...(file.words ? { caption: file.words } : {}) });
+        } catch (error) {
+          if (retryable(error)) throw error;
+          missed.push(file);
+          why.push(`${name} could not be received and was not passed on. ${errorText(error)}`);
+        }
       }
+      work.done(() => {
+        for (const text of why) say(ctx, text, { replyTo: job.target.to });
+        kept = apply(ctx, listeners, job.target, saved, job.refused.concat(missed.map(lost)).filter(Boolean));
+      });
+    } finally {
+      if (!kept) for (const { path } of saved) rmSync(path, { force: true });
     }
-    work.done(() => {
-      for (const text of why) say(ctx, text, { replyTo: job.target.to });
-      apply(ctx, listeners, job.target, saved, job.refused.concat(missed.map(lost)).filter(Boolean));
-    });
   }
 
   async function command({ name, argument, to }: { name: string; argument: string; to: number }, work: Work): Promise<void> {

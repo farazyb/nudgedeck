@@ -12,7 +12,7 @@ import { runStdio } from '../mcp/stdio.ts';
 import { installAutostart, removeAutostart } from './autostart.ts';
 import { Prompt } from './prompt.ts';
 import { PUBLISHED, serviceStatus, startService, VERSION } from './service.ts';
-import { askToken, BOTFATHER, chooseBrowser, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
+import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
 
 const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, through your own Telegram bot.
 
@@ -23,6 +23,7 @@ const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, thro
   nudgedeck connect [name] how to connect your tools; with a name, by address
   nudgedeck theme <light|dark>
   nudgedeck autostart <on|off>
+  nudgedeck local-api      choose the optional local Telegram server
   nudgedeck replace-token  use a new bot token
   nudgedeck move-owner     move the bot to another Telegram account
   nudgedeck disconnect     forget the bot and its owner
@@ -52,6 +53,7 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   const theme = (await prompt.ask(`Draw cards light or dark? [${home.config().theme}]`)).toLowerCase();
   if (theme === 'light' || theme === 'dark') home.saveConfig({ theme });
   await chooseBrowser(prompt, home);
+  await chooseLocalApi(prompt, home);
   prompt.say();
   prompt.say(connectHelp(home));
   prompt.say();
@@ -105,6 +107,7 @@ async function main(args: string[]): Promise<void> {
 
   const prompt = new Prompt();
   try {
+    if (command === 'local-api') return await chooseLocalApi(prompt, home);
     if (command === 'setup') return await setup(prompt, home);
     if (command === 'status') {
       const running = await serviceStatus(home);
@@ -113,7 +116,7 @@ async function main(args: string[]): Promise<void> {
       const known = owner(store);
       store.close();
       prompt.say(`Service: ${running ? `running (version ${running.version})` : 'not running'}`);
-      prompt.say(`Bot: ${bot ? `@${bot.username || '(Telegram unreachable)'}` : 'none set up'}`);
+      prompt.say(`Bot: ${bot ? (bot.username ? `@${bot.username}` : home.usesLocalApi() ? '(assigned to local Bot API)' : '(Telegram unreachable)') : 'none set up'}`);
       prompt.say(`Owner: ${known?.name ?? 'none'}`);
       prompt.say(`Cards: ${home.config().theme}`);
       return;
@@ -131,6 +134,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     if (command === 'disconnect') {
+      if (home.usesLocalApi()) throw new Error('Move the bot back to Telegram’s cloud before disconnecting.');
       if (!(await prompt.yes('Forget the bot and its owner? Open questions can no longer be answered.', false))) return;
       const store = new Store(home.database);
       await disconnect(home, store);

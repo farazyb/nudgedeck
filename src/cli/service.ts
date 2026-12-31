@@ -5,6 +5,8 @@ import type { Renderer } from '../core/context.ts';
 import { Core } from '../core/core.ts';
 import type { Extension } from '../core/extension.ts';
 import { serve } from '../core/http.ts';
+import { say } from '../core/say.ts';
+import { botApi, type BotApi } from './local-api.ts';
 import { owner } from '../core/owner.ts';
 import { stderrLog, type Log } from '../core/redact.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
@@ -36,10 +38,14 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
   // Before anything touches Telegram or the queue, so two copies never work at once.
   const release = home.lock();
   let core: Core | undefined;
+  let api: BotApi | undefined;
   let http: Awaited<ReturnType<typeof serve>> | undefined;
   try {
+    api = await botApi(home, log);
+    const activeApi = api;
     core = new Core({
       home,
+      connect: api.connect,
       renderer: options.renderer ?? new BrowserRenderer(home),
       extensions: [mcpExtension(VERSION), ...(options.extensions ?? [])],
       log,
@@ -62,6 +68,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
         : error;
     });
     http = listening;
+    if (api.notice && running.ready) say(running.ctx, api.notice);
     await running.start();
     return {
       core: running,
@@ -70,16 +77,24 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
         // Waiting calls are told first, then no new ones are taken, and only then does the state close.
         running.quit();
         await listening.close();
-        await running.stop();
-        release();
+        try {
+          await running.stop();
+        } finally {
+          await activeApi.stop();
+          release();
+        }
       },
     };
   } catch (error) {
     // Whatever had started is stopped again, in the order a running service stops.
     core?.quit();
     await http?.close();
-    await core?.stop();
-    release();
+    try {
+      await core?.stop();
+    } finally {
+      await api?.stop();
+      release();
+    }
     throw error;
   }
 }

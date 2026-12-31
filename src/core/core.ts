@@ -3,7 +3,7 @@ import type { Home } from './config.ts';
 import { loadCard, newSignal, view, label, type Context, type Renderer } from './context.ts';
 import { deliveryFailed, deliveryJobs, markReturned } from './deliver.ts';
 import type { Delivery, Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
-import { dropPictures, dropUnheld, keepPictures, sendFiles } from './files.ts';
+import { dropPartialDownloads, dropPictures, dropUnheld, keepPictures, sendFiles } from './files.ts';
 import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
 import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
@@ -18,6 +18,7 @@ import { Telegram, TelegramError, type Message, type Update } from './telegram.t
 export interface CoreOptions {
   home: Home;
   renderer: Renderer;
+  connect?: Context['connect'];
   extensions?: Extension[];
   log?: Log;
   now?: () => number;
@@ -54,7 +55,7 @@ export class Core {
     this.ctx = {
       home,
       store,
-      connect: (token = home.token() ?? '') => new Telegram(token, apiBase),
+      connect: options.connect ?? ((token = home.token() ?? '') => new Telegram(token, apiBase)),
       renderer: options.renderer,
       log: options.log ?? stderrLog,
       now: options.now ?? Date.now,
@@ -69,6 +70,7 @@ export class Core {
   async start(): Promise<void> {
     dropPictures(this.ctx);
     dropUnheld(this.ctx);
+    dropPartialDownloads(this.ctx.home);
     for (const extension of this.options.extensions ?? []) {
       const running = await extension.start(this.host(extension.name));
       if (running) this.running.push(running);
@@ -255,7 +257,7 @@ export class Core {
       const bot = botId(token);
       const telegram = ctx.connect(token);
       // Each bot numbers its updates itself.
-      const offset = `offset:${bot}`;
+      const offset = `offset:${telegram.localMode ? 'local:' : ''}${bot}`;
       try {
         const updates = await telegram.call<Update[]>(
           'getUpdates',

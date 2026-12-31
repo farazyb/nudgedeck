@@ -38,6 +38,8 @@ test('setup walks a new person from their token to owning the bot, without showi
   fake.send(OWNER, { text: `/start ${code}` });
   await shows(/light or dark\?/, 'the look question');
   child.stdin.write('dark\n');
+  await shows(/Use Telegram’s local Bot API server\? \[y\/N\]/, 'the opt-in local server question');
+  child.stdin.write('\n');
   await shows(/when you log in\?/, 'the autostart question');
   // "n": a test must not install anything that starts at login.
   child.stdin.write('n\n');
@@ -49,6 +51,7 @@ test('setup walks a new person from their token to owning the bot, without showi
   assert.equal(readFileSync(join(dir, 'token'), 'utf8').trim(), TOKEN);
   assert.equal(statSync(join(dir, 'token')).mode & 0o777, 0o600);
   assert.equal(home.config().theme, 'dark');
+  assert.equal(home.config().localApi === true, false);
   const store = new Store(home.database);
   assert.equal(owner(store)?.userId, OWNER.id);
   store.close();

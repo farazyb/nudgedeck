@@ -231,6 +231,8 @@ export class FakeTelegram {
         return true;
       case 'getFile':
         return this.files.has(p.file_id) ? { file_id: p.file_id, file_path: p.file_id } : undefined;
+      case 'logOut':
+        return true;
       case 'answerCallbackQuery':
       case 'setMyCommands':
       case 'deleteMyCommands':

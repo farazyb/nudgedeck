@@ -68,6 +68,40 @@ A question with a default is optional unless it says otherwise, and a required q
 
 Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder and are never opened by it.
 
+### Optional local Telegram Bot API server
+
+The default is Telegram’s cloud Bot API. For larger files, install Telegram’s official
+[`telegram-bot-api`](https://github.com/tdlib/telegram-bot-api#installation) executable on your `PATH`.
+In [Telegram’s API development tools](https://my.telegram.org), create an application to get its
+`api_id` and `api_hash`. These are separate from the BotFather token. `nudgedeck setup` or
+`nudgedeck local-api` asks for them without echoing them and stores them in a private file.
+If needed, set `localApiBinary` in `config.json` to the executable’s absolute path.
+
+Stop NudgeDeck before changing the option, then start it again. NudgeDeck starts and stops the
+server, binds it only to `127.0.0.1`, and uses a private working folder. Do not expose the port
+or use this option on a computer shared with people you do not trust. Telegram still handles
+messages and files; this does not add end-to-end encryption.
+
+- **Cloud to local:** NudgeDeck checks that the local listener starts before logging the bot out
+  of Telegram’s cloud. If it cannot start before the move, NudgeDeck explains why and uses the
+  cloud limits. Wait for any incoming messages you need before switching; Telegram does not
+  guarantee delivery of pending updates across a Bot API move.
+- **Local to cloud:** turn the option off with `nudgedeck local-api` and restart. Keep the executable
+  and credentials until NudgeDeck logs the bot out locally. Telegram can refuse cloud requests for
+  ten minutes after the cloud logout; queued work waits through a Telegram rate limit. If the
+  local server cannot start after a move, restore it first. NudgeDeck will not poll both endpoints.
+  Move back to the cloud before replacing the bot token or disconnecting.
+- **Transfers:** local mode sends documents up to 2,000 MB and removes the cloud download limit.
+  NudgeDeck streams files without loading them into memory and records their size and SHA-256 hash
+  while staging or receiving them, and checks advertised incoming sizes. The file stays under its document name. Oversized outgoing
+  files stay at their original path; oversized incoming cloud files stay in the chat.
+- **Disk space:** NudgeDeck removes temporary transfer files after use and keeps completed
+  downloads handed to tools. While it runs, the official server can keep another copy. NudgeDeck
+  clears that cache when the server stops and keeps its database. Plan enough space for both copies.
+
+Migration in both directions was verified against real Telegram. Large file transfers were
+verified with a loopback Bot API stand-in, not against real Telegram.
+
 ## Commands
 
 | Command | |
@@ -78,6 +112,7 @@ Files go both ways as documents, unchanged. A Telegram bot can send files up to 
 | `nudgedeck connect [name]` | how to connect your tools; with a name, by address |
 | `nudgedeck theme light` or `dark` | how questions are drawn |
 | `nudgedeck autostart on` or `off` | start at login |
+| `nudgedeck local-api` | choose the local Bot API mode while the service is stopped |
 | `nudgedeck replace-token` | use a new bot token |
 | `nudgedeck move-owner` | move the bot to another Telegram account |
 | `nudgedeck disconnect` | forget the bot and its owner |

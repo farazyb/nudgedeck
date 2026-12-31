@@ -15,8 +15,6 @@ import { enqueue } from './queue.ts';
 import { say, type CardRef } from './say.ts';
 
 const MB = 1024 * 1024;
-/** The most Telegram's own server takes from a bot. */
-export const SEND_LIMIT = 50 * MB;
 export const PICTURE_LIMIT = 10 * MB;
 const CAPTION = 1024;
 const GROUP = 10;
@@ -44,6 +42,7 @@ export async function sendFiles(
   /** `since` counts the disconnects when the bot was found set up: copying takes a while, and one meanwhile refuses them. */
   options: { caption?: string; card?: CardRef; since: number },
 ): Promise<SendFilesResult> {
+  const limit = ctx.connect().sendLimit;
   const sent: FileRef[] = [];
   const from: string[] = [];
   const refused: SendFilesResult['refused'] = [];
@@ -53,14 +52,14 @@ export async function sendFiles(
     notices.push(`${basename(path)} was not sent: ${reason}.${note}`);
   };
   const tooLarge = (path: string, size: string): void =>
-    refuse(path, `it is ${size} and a Telegram bot can send up to ${SEND_LIMIT / MB} MB`, ` It is on the computer running NudgeDeck, at ${path}`);
+    refuse(path, `it is ${size} and a Telegram bot can send up to ${limit / MB} MB`, ` It is on the computer running NudgeDeck, at ${path}`);
   for (const path of paths) {
     const found = checked(ctx, path);
     if (typeof found === 'string') {
       refuse(path, found);
       continue;
     }
-    if (found.size > SEND_LIMIT) {
+    if (found.size > limit) {
       tooLarge(path, megabytes(found.size));
       continue;
     }
@@ -79,14 +78,14 @@ export async function sendFiles(
             hash.update(chunk);
             size += chunk.length;
             // The file may grow while it is read.
-            done(size > SEND_LIMIT ? new Error('over the limit') : null, chunk);
+            done(size > limit ? new Error('over the limit') : null, chunk);
           },
         }),
         createWriteStream(copy, { mode: 0o600 }),
       );
     } catch {
       rmSync(folder, { recursive: true, force: true });
-      if (size > SEND_LIMIT) tooLarge(path, `over ${SEND_LIMIT / MB} MB`);
+      if (size > limit) tooLarge(path, `over ${limit / MB} MB`);
       else refuse(path, 'it could not be read');
       continue;
     }
@@ -109,7 +108,7 @@ export async function sendFiles(
     if (!fits && sent.length) queued.push(...say(ctx, options.caption!, { head, origin, card }));
     for (let i = 0; i < sent.length; i += GROUP) {
       const last = i + GROUP >= sent.length;
-      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card }));
+      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), originals: from.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card }));
     }
     for (const notice of notices) say(ctx, notice, { head, origin, card });
   });
@@ -135,6 +134,18 @@ export function dropUnheld(ctx: Context): void {
   }
   for (const name of readdirSync(ctx.home.outgoing)) {
     if (!held.has(name)) rmSync(join(ctx.home.outgoing, name), { recursive: true, force: true });
+  }
+}
+
+/** Removes only unfinished writes, never files already handed to a tool. */
+export function dropPartialDownloads(home: Home): void {
+  const received = home.received;
+  for (const folder of readdirSync(received, { withFileTypes: true })) {
+    if (!folder.isDirectory()) continue;
+    const path = join(received, folder.name);
+    for (const name of readdirSync(path)) {
+      if (/^\.nudgedeck-[0-9a-f-]{36}\.part$/.test(name)) rmSync(join(path, name), { force: true });
+    }
   }
 }
 

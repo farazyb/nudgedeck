@@ -2,8 +2,6 @@ import { mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { Message, TgFile } from './telegram.ts';
 
-/** The largest file Telegram's own server lets a bot download. */
-export const RECEIVE_LIMIT = 20 * 1024 * 1024;
 
 export interface Attachment {
   fileId: string;
