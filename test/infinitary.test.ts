@@ -25,7 +25,7 @@ import { offerInfinitary } from '../src/infinitary/setup.ts';
 import { diagnose } from '../src/infinitary/diagnostic.ts';
 import { generation, handOver, startPairing } from '../src/core/owner.ts';
 import { FakeTelegram, OWNER, STRANGER, TOKEN } from './fake-telegram.ts';
-import { plainRenderer, world } from './helpers.ts';
+import { answerSetup, plainRenderer, world } from './helpers.ts';
 
 const initial = JSON.parse(readFileSync(new URL('./fixtures/infinitary-front-card.json', import.meta.url), 'utf8'));
 const pictureId = 'c0ffee12-1234567890abcdef1234567890abcdef';
@@ -538,13 +538,9 @@ test('setup grants the shown owner, pairing leaves queued work alone, and opt-ou
   fake.send(OWNER, { text: `/start ${code}` });
   await setup.show(/light or dark\?/);
   setup.child.stdin.write('dark\n');
-  await setup.show(/Use Telegram’s local Bot API server\?/);
-  setup.child.stdin.write('n\n');
-  await setup.show(/Connect your Infinitary cards[^\n]*Sam, this Telegram owner\?/);
-  setup.child.stdin.write('y\n');
-  await setup.show(/automatically when you log in\?/);
-  setup.child.stdin.write('n\n');
+  await answerSetup(fake, setup.screen, (text) => setup.child.stdin.write(text), [['Connect your Infinitary cards', 'y\n']]);
   assert.equal(await setup.exited, 0);
+  assert.match(setup.screen(), /Connect your Infinitary cards[^\n]*Sam, this Telegram owner\?/);
   const settings = join(home.dir, 'infinitary.json');
   const granted = new Store(home.database);
   const session = generation(granted);

@@ -11,6 +11,7 @@ import { Home } from '../src/core/config.ts';
 import { owner } from '../src/core/owner.ts';
 import { Store } from '../src/core/store.ts';
 import { FakeTelegram, OWNER, TOKEN } from './fake-telegram.ts';
+import { answerSetup } from './helpers.ts';
 
 test('setup pairs without showing the token and never calls Infinitary when the owner declines', async (t) => {
   const fake = await FakeTelegram.start();
@@ -42,17 +43,8 @@ test('setup pairs without showing the token and never calls Infinitary when the 
   fake.send(OWNER, { text: `/start ${code}` });
   await shows(/light or dark\?/, 'the look question');
   child.stdin.write('dark\n');
-  // Available browsers and agent tools differ across runners. Decline any optional installs.
-  const optional = /Download a small Chromium[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\? \[y\/N\]|Connect your Infinitary cards[^?]*\?|Start NudgeDeck automatically when you log in\?/;
-  let previous = 0;
-  for (;;) {
-    await fake.until(() => optional.test(screen.slice(previous)), 'an optional install or autostart question');
-    const next = optional.exec(screen.slice(previous))!;
-    previous += next.index + next[0].length;
-    // The local server is opt-in, so Enter alone must leave it off. "n" for the rest: a test installs nothing.
-    child.stdin.write(next[0].includes('local Bot API') ? '\n' : 'n\n');
-    if (next[0].includes('when you log in')) break;
-  }
+  // The local server is opt-in, so Enter alone must leave it off.
+  await answerSetup(fake, () => screen, (text) => child.stdin.write(text), [['local Bot API server', '\n']]);
   assert.equal(await ended, 0, screen);
   assert.match(screen, /Use Telegram’s local Bot API server\? \[y\/N\]/);
   assert.match(screen, /Connect your Infinitary cards/);
