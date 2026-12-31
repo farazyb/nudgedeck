@@ -7,7 +7,7 @@ import type { Extension, Host, OwnerEvent } from '../core/extension.ts';
 import type { CardView } from '../core/model.ts';
 import { megabytes } from '../core/incoming.ts';
 import { accepted, confirmed, NO_RESULT, ownerCommand, Refused, type Axi } from './axi.ts';
-import { answersOf, fingerprint, frontCards, nativeOnly, presentation, safeText, sha, thread, NOTE_ACTION, TOOL, type AppCard } from './cards.ts';
+import { answersOf, fingerprint, frontCards, nativeOnly, presentation, safeText, sha, thread, TOOL, type AppCard } from './cards.ts';
 import { attachments, verifiedFile } from './files.ts';
 
 const NAME = 'infinitary';
@@ -26,7 +26,7 @@ interface Mirror {
   messages: string[];
   accepted?: string;
   restore?: boolean;
-  drain?: boolean;
+  ended?: boolean;
 }
 
 const task = z.object({
@@ -184,7 +184,7 @@ export function infinitaryExtension(options: {
         }
       }
 
-      async function relayThread(link: Mirror, local: CardView): Promise<void> {
+      async function relayThread(link: Mirror, local: CardView, ended = false): Promise<void> {
         const { messages } = thread.parse(await axi().read('inf:cards:thread', [link.remote]));
         if (!alive()) return;
         host.atomic(() => {
@@ -192,10 +192,10 @@ export function infinitaryExtension(options: {
             if (message.who === 'captain' || !message.text) continue;
             const key = String(message.id);
             if (link.messages.includes(key)) continue;
-            host.tell(local.spec.origin, message.text, { card: local.id });
+            host.tell(local.spec.origin, message.text, { card: local.id, requireAnchor: true });
             link.messages.push(key);
           }
-          link.drain = false;
+          link.ended = ended;
           save();
         });
       }
@@ -206,21 +206,15 @@ export function infinitaryExtension(options: {
         if (!alive()) return;
         const ids = new Set(cards.map((app) => app.id));
         for (const link of links.values()) {
-          if ((!link.visible && !link.drain) || ids.has(link.remote)) continue;
+          if (link.ended || ids.has(link.remote)) continue;
           const mirrored = host.card(link.id);
-          if (!link.visible) {
-            if (mirrored) await relayThread(link, mirrored).catch(() => undefined);
-            continue;
-          }
           let ending: { ending?: { at?: number; how?: string; line?: string; label?: string; by?: string }; ended?: { at?: number; line?: string } } | null = null;
           try { ending = await axi().read('inf:cards:past', [link.remote]); } catch { /* The front listing already establishes it is not answerable. */ }
           if (!alive()) return;
           const detail: { at?: number; how?: string; line?: string; label?: string } | undefined = ending?.ended ?? ending?.ending;
-          if (detail && mirrored) {
-            try { await relayThread(link, mirrored); }
-            catch { link.drain = true; }
-          }
+          if (detail && mirrored) await relayThread(link, mirrored, true).catch(() => undefined);
           if (!alive()) return;
+          if (!link.visible) continue;
           const details = detail && (detail.line || detail.how && (detail.how === 'chose'
             ? `Answered in Infinitary${detail.label ? `: ${detail.label}` : ''}.` : 'Closed in Infinitary.'));
           const at = detail?.at && Number.isFinite(detail.at) ? ` · ${new Date(detail.at).toLocaleString('en')}` : '';
@@ -351,25 +345,19 @@ export function infinitaryExtension(options: {
             const app = await verifyShown(event.card, link);
             if (!link.offerId && !link.lifecycleId) throw new Refused('Infinitary did not provide a version for this card. Answer it in Infinitary.');
             const button = app.actions.find((choice) => choice.id === answer.action);
-            const isNote = answer.action === NOTE_ACTION && !app.actions.length && Boolean(app.noteDone || app.answerDone);
-            if (!button && !isNote) throw new Refused(STALE);
-            if (button && nativeOnly(button)) throw new Refused('Use this button in Infinitary’s window. Nothing was sent.');
+            if (!button) throw new Refused(STALE);
+            if (nativeOnly(button)) throw new Refused('Use this button in Infinitary’s window. Nothing was sent.');
             const answers = answersOf(event.card.spec, answer.fields);
-            if (isNote && (answers.some((field) => field.name !== 'anything_else' && (field.values.length || field.written)) ||
-                Object.entries(answer.fields).some(([name, field]) => name !== 'anything_else' && field.files?.length))) {
-              throw new Refused('This note has inputs that its Done button cannot send. Finish it in Infinitary. Nothing was sent.');
-            }
             const files = await attachments(Object.values(answer.fields).flatMap((field) => field.files ?? []));
             const value = answers.length || Object.keys(files).length ? { answers, ...files } : null;
             const version = { id: `nudgedeck-${options.ownerSession}-${eventId}`, offerId: link.offerId, lifecycleId: link.lifecycleId };
             const result = await write(() => axi().send<{ refusal?: string; effect?: { target?: string } }>(
-              isNote ? 'inf:cards:note-done' : 'inf:cards:act', isNote ? [link.remote, version, ...(value ? [value] : [])] : [link.remote, button!.id, 'chrome', value, version],
+              'inf:cards:act', [link.remote, button.id, 'chrome', value, version],
             ));
-            if (isNote) accepted(result);
-            else confirmed(result);
+            confirmed(result);
             if (result.effect?.target) note = `Open ${result.effect.target} in Infinitary’s window.`;
             link.accepted = link.shown;
-            restore = button?.keepsOpen === true || Boolean(result.effect?.target);
+            restore = button.keepsOpen === true || Boolean(result.effect?.target);
           } else if (event.kind === 'answer' && event.card.answer && menus.has(event.card.id)) {
             const answer = event.card.answer;
             const chosen = menus.get(event.card.id)?.find((row) => row.id === answer.fields.task?.values[0]);

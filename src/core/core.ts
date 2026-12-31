@@ -216,7 +216,7 @@ export class Core {
           connected();
           const card = ref(options?.card);
           const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
-          return say(ctx, text, { head, origin, card, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, replyTo: options?.replyTo });
+          return say(ctx, text, { head, origin, card, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, replyTo: options?.replyTo, requireAnchor: options?.requireAnchor });
         }),
       sendFiles: async (origin, paths, options) => {
         // Read together, so no disconnect falls between finding the bot set up and counting.

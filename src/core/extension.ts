@@ -65,8 +65,8 @@ export interface Host {
   changed(id: number, milliseconds: number, signal?: AbortSignal): Promise<void>;
   /** The answer was handed back to its asker, though nothing says it arrived; the card says when. */
   returned(id: number): void;
-  /** A message that asks nothing. `card` puts it under that card. Returns what `delivery` follows. */
-  tell(origin: Origin, text: string, options?: { title?: string; card?: number; replyTo?: number }): number[];
+  /** A message that asks nothing. `requireAnchor` suppresses delivery if no message from that card reached Telegram. */
+  tell(origin: Origin, text: string, options?: { title?: string; card?: number; replyTo?: number; requireAnchor?: boolean }): number[];
   sendFiles(origin: Origin, paths: string[], options?: { caption?: string; card?: number; key?: string; admit?: () => Promise<boolean> }): Promise<SendFilesResult>;
   /** Waits for queued messages to reach Telegram, up to the time given. */
   delivery(queued: number[], milliseconds: number, signal?: AbortSignal): Promise<Delivery>;

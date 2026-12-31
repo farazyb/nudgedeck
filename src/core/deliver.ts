@@ -122,6 +122,14 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
   const uploadsFor = (card: LoadedCard, files: string[]): Record<string, Upload> =>
     Object.fromEntries(files.map((file) => [file, { path: join(folder(card.id, card.version), file), name: file, mime: 'image/png' }]));
 
+  function cardAdmission(card: LoadedCard, work: Work): (() => boolean) | undefined {
+    if (!card.data.externalAnswer) return undefined;
+    return () => {
+      const current = loadCard(ctx, card.id);
+      return work.current() && current?.version === card.version && current.status !== 'closed';
+    };
+  }
+
   async function sendRich(card: LoadedCard, chat: number, layout: Layout, work: Work): Promise<void> {
     const groups = messagesOf(layout.blocks);
     const sent = new Set(cardMessages(ctx, card.id, card.version).map((m) => (JSON.parse(m.data) as Sent).part));
@@ -129,7 +137,8 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
       if (sent.has(part)) continue;
       if (!work.current()) return;
       const current = loadCard(ctx, card.id)!;
-      if (card.data.externalAnswer && (current.version !== card.version || current.status === 'closed')) return;
+      const allowed = cardAdmission(card, work);
+      if (allowed && !allowed()) throw new UploadWithdrawn();
       const last = part === groups.length - 1;
       const shown = richBlocks({ ...layout, blocks }, current.data, current.picks, card.id, current.status === 'open', {
         header: part ? label(current.data) : undefined,
@@ -138,7 +147,7 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
       const message = await work.telegram.call<Message>(
         'sendRichMessage',
         { chat_id: chat, rich_message: { blocks: shown, skip_entity_detection: true } },
-        uploadsFor(card, pictureFiles(blocks)),
+        uploadsFor(card, pictureFiles(blocks)), undefined, allowed,
       );
       const data: Sent = { part, mode: 'rich', blocks: keepFileIds(blocks, photos(message.rich_message?.blocks ?? [])), last };
       if (work.current()) record(ctx, chat, message.message_id, 'card', data, card);
@@ -153,16 +162,17 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
       if (sent.has(index)) continue;
       if (!work.current()) return;
       const current = loadCard(ctx, card.id)!;
-      if (card.data.externalAnswer && (current.version !== card.version || current.status === 'closed')) return;
+      const allowed = cardAdmission(card, work);
+      if (allowed && !allowed()) throw new UploadWithdrawn();
       const keyboard = current.status === 'open' ? part.holds.flatMap((b) => rowsFor(b, current.data, current.picks, card.id, card.version, true)) : [];
       const markup = keyboard.length ? { reply_markup: { inline_keyboard: keyboard } } : {};
       const message = part.picture
         ? await work.telegram.call<Message>(
             'sendPhoto',
             { chat_id: chat, caption: source, ...(part.picture.fileId ? { photo: part.picture.fileId } : {}), ...markup },
-            part.picture.fileId ? {} : { photo: uploadsFor(card, [part.picture.file!])[part.picture.file!] },
+            part.picture.fileId ? {} : { photo: uploadsFor(card, [part.picture.file!])[part.picture.file!] }, undefined, allowed,
           )
-        : await work.telegram.call<Message>('sendMessage', { chat_id: chat, text: part.text, link_preview_options: { is_disabled: true }, ...markup });
+        : await work.telegram.call<Message>('sendMessage', { chat_id: chat, text: part.text, link_preview_options: { is_disabled: true }, ...markup }, {}, undefined, allowed);
       const data: Sent = { part: index, mode: layout.mode, blocks: part.holds, last: index === list.length - 1 };
       if (work.current()) record(ctx, chat, message.message_id, 'card', data, card);
     }
@@ -186,6 +196,7 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
         else await sendParts(card, chat, layout, work);
         break;
       } catch (error) {
+        if (error instanceof UploadWithdrawn) return dropDrawing(id, version);
         if (!(error instanceof TelegramError) || error.code !== 400 || layout.mode === 'text') throw error;
         ctx.log(`Telegram refused card ${id} as ${layout.mode}: ${errorText(error)}`);
         const next: Layout = layout.mode === 'rich' ? { ...layout, mode: 'pictures' } : { version, mode: 'text', blocks: textBlocks(card.data) };
@@ -425,16 +436,21 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
   const under = (card: CardRef | undefined): number | undefined => card && cardMessages(ctx, card.id, card.version)[0]?.message_id;
 
   /** One message; longer text is queued as several of these, so a retry never repeats an earlier one. */
-  async function text(payload: { text: string; bold?: number; replyTo?: number; origin?: Origin; card?: CardRef; first?: boolean }, work: Work): Promise<void> {
+  async function text(payload: { text: string; bold?: number; replyTo?: number; origin?: Origin; card?: CardRef; first?: boolean; requireAnchor?: boolean }, work: Work): Promise<void> {
     const chat = owner(ctx.store)?.chatId;
     if (!chat) return;
-    const to = payload.replyTo ?? (payload.first ? under(payload.card) : undefined);
+    const anchor = payload.requireAnchor && payload.card && ctx.store.get<{ message_id: number }>(
+      "SELECT message_id FROM messages WHERE chat_id=? AND card_id=? AND role='card' ORDER BY version DESC, message_id LIMIT 1",
+      chat, payload.card.id,
+    );
+    if (payload.requireAnchor && !anchor) return;
+    const to = anchor ? anchor.message_id : payload.replyTo ?? (payload.first ? under(payload.card) : undefined);
     const message = await work.telegram.call<Message>('sendMessage', {
       chat_id: chat,
       text: payload.text,
       link_preview_options: { is_disabled: true },
       ...(payload.bold ? { entities: [{ type: 'bold', offset: 0, length: payload.bold }] } : {}),
-      ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: true } } : {}),
+      ...(to ? { reply_parameters: { message_id: to, allow_sending_without_reply: !payload.requireAnchor } } : {}),
     });
     work.done(() => record(ctx, chat, message.message_id, payload.origin ? 'tool' : 'notice', {}, payload.card, payload.origin));
   }
@@ -513,7 +529,7 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
 
 /** What a job that will never succeed leaves behind: its asker and the owner both learn of it. */
 export function deliveryFailed(ctx: Context, active: (source: string) => boolean): Failed {
-  return (kind, payload: { id?: number; version?: number; origin?: Origin; name?: string; files?: FileRef[]; card?: CardRef; ownerSession?: number; ownerSource?: string }, reason) => {
+  return (kind, payload: { id?: number; version?: number; origin?: Origin; name?: string; files?: FileRef[]; card?: CardRef; requireAnchor?: boolean; ownerSession?: number; ownerSource?: string }, reason) => {
     const card = payload.id === undefined || !['retire', 'refresh'].includes(kind) ? undefined : loadCard(ctx, payload.id);
     if (card && !active(card.source)) return;
     const ownerSession = card ? ctx.store.meta(`owner-extension:${card.source}`) : undefined;
@@ -530,7 +546,7 @@ export function deliveryFailed(ctx: Context, active: (source: string) => boolean
       say(ctx, `Question ${card.id} from ${label(card.data)} could not be shown here and was closed. ${reason}`, scope);
     } else if (kind === 'text' || kind === 'files') {
       // A notice without a source is our own; reporting its failure could fail the same way for ever.
-      if (payload.origin) say(ctx, `Something from ${label({ origin: payload.origin })} could not be sent here. ${reason}`, scope);
+      if (payload.origin && !payload.requireAnchor) say(ctx, `Something from ${label({ origin: payload.origin })} could not be sent here. ${reason}`, scope);
     } else if (kind === 'download') {
       say(ctx, `What you sent could not be passed on. ${reason}`, scope);
     } else if (kind === 'command') {

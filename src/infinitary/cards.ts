@@ -64,13 +64,13 @@ const enabled = (control: Element): boolean => {
   return true;
 };
 
-function form(root: Tree.DocumentFragment, note: boolean): Question[] {
+function form(root: Tree.DocumentFragment): Question[] {
   const nodes = all(root);
   const groups = new Map<string, Element[]>();
   for (const control of nodes) {
     const name = attr(control, 'name');
     const type = attr(control, 'type')?.toLowerCase() ?? 'text';
-    if (!name || (name === 'anything_else' && !note) || !enabled(control)) continue;
+    if (!name || name === 'anything_else' || !enabled(control)) continue;
     if (!['textarea', 'select'].includes(control.tagName) && !(control.tagName === 'input' && ['text', 'radio', 'checkbox'].includes(type))) continue;
     const group = groups.get(name) ?? [];
     group.push(control);
@@ -163,23 +163,20 @@ export async function presentation(axi: Pick<Axi, 'read'>, card: AppCard, folder
     }
   }
   const note = card.answerDone ?? card.noteDone;
-  const isNote = !card.actions.length && Boolean(note);
-  const nativeInput = all(root).some((node) =>
-    (node.tagName === 'input' && attr(node, 'type')?.toLowerCase() === 'hidden' && Boolean(attr(node, 'name')) && enabled(node)) ||
-    (node.tagName === 'script' && /\b(?:inf|fm)\s*(?:\?*\.\s*stage|\[\s*['"]stage['"]\s*\])/.test(node.childNodes.map(text).join(''))));
-  const questions = form(root, isNote);
-  if (isNote && !questions.some((q) => q.name === 'anything_else')) {
-    questions.push({ name: 'anything_else', kind: 'text', label: 'Add words or files when you finish the note' });
-    const slot = parseFragment('<nd-question name="anything_else"></nd-question>').childNodes[0];
-    slot.parentNode = root;
-    root.childNodes.push(slot);
-  }
+  // The static relay cannot establish which footer values executable card code will supply.
+  const nativeInput = all(root).some((node) => {
+    if (node.tagName === 'script') return !['application/json', 'application/ld+json'].includes(attr(node, 'type')?.trim().toLowerCase() ?? '');
+    if (node.attrs.some(({ name }) => /^on[a-z]/i.test(name))) return true;
+    return node.tagName === 'input' && attr(node, 'type')?.toLowerCase() === 'hidden' && Boolean(attr(node, 'name')) && !has(node, 'disabled');
+  });
+  const questions = card.actions.length ? form(root) : [];
   const actions = card.actions.map((a) => ({
     id: a.id, label: a.label, skipsRequired: !a.default,
     requiresDesktop: nativeInput || nativeOnly(a),
     danger: a.danger === true || a.confirmDiscard === true || a.variant === 'danger' || a.effect?.confirm === true || a.effect?.integration === 'always' || /^always allow\b/i.test(a.label),
   }));
-  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, requiresDesktop: nativeInput || questions.some((q) => q.name !== 'anything_else'), danger: false });
+  // The owner command does not bind note completion to the offer Telegram showed.
+  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, requiresDesktop: true, danger: false });
   return { origin: { ...TOOL, project: card.projects?.map((row) => row.key).join(', ') || project || TOOL.project }, title: card.title,
     body: serialize(root), questions, actions, pictures: [...images.values()], actionless: !actions.length };
 }
@@ -198,8 +195,6 @@ export function answersOf(spec: CardSpec, fields: Record<string, FieldAnswer>): 
     const field = fields[q.name];
     if (!field || field.untouched) return [];
     const { values, text, defaulted } = field;
-    // A native note reads its free-text answer from written, not the question values.
-    if (q.name === 'anything_else') return text?.trim() ? [{ name: q.name, values: [], changed: true, written: text.trim() }] : [];
     if (!values.length && text === undefined && q.kind !== 'many') return [];
     return [{ name: q.name, values: q.kind === 'text' && text !== undefined ? [text] : values,
       ...(q.kind !== 'text' && values.length ? { labels: values.map((value) => q.options?.find((o) => o.value === value)?.label ?? value) } : {}),

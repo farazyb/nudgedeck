@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 /* Intent: the approved Infinitary bridge part sends only front cards, mirrors their lifecycle and keeps owner actions outside MCP. */
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -202,10 +204,12 @@ test('a computer answer closes Telegram, while MCP and hook hosts cannot read or
   assert.equal(hook.card(id), undefined);
   assert.throws(() => hook.close(id, 'Keep it'), /There is no question/);
   it.fake.press(button.data, button.messageId, STRANGER);
+  app.state.cards[0].place = 'aside';
+  app.save();
+  await it.fake.until(() => !it.fake.buttons().length, 'the aside card is no longer actionable');
   app.state.threads[initial.id] = [{ id: 21, cardId: initial.id, who: 'crewmate', text: 'I placed the final printout in the dispatch folder.', at: 1798391980607 }];
   app.state.cards[0].place = 'ended';
   app.save();
-  await it.fake.until(() => JSON.stringify(inspectChat(it)).includes('Answered in Infinitary: Keep the updated map.'), 'the external closure');
   assert.equal(it.fake.buttons().length, 0);
   await it.fake.until(() => it.fake.texts().some((line) => line.endsWith('I placed the final printout in the dispatch folder.')), 'the author reply on the ended card');
   assert.equal(inspectChat(it).find((row) => row.text?.includes('final printout'))?.reply, button.messageId);
@@ -610,30 +614,29 @@ test('a changed Telegram owner cannot inherit setup consent or launch a prepared
   assert.deepEqual(app.requests('inf:converse'), []);
 });
 
-test('finishing an Infinitary note carries the reviewed words and file along with the shown version', async (t) => {
+test('a note’s Got it stays in Infinitary, even if the Telegram offer is stale', async (t) => {
   const app = replay(t);
-  Object.assign(app.state.cards[0], {
+  const card = app.state.cards[0];
+  Object.assign(card, {
     body: '<p>The route printout is ready.</p>',
     actions: [], noteDone: { label: 'Got it', restWords: 'Acknowledged', closesTask: false },
   });
   app.save();
   const it = await use(t, app);
-  await tapWhen(it, /Write your answer/);
-  const instead = () => [...it.fake.chat.values()].find((m) => m.params.reply_markup?.force_reply);
-  await it.fake.until(instead, 'the note text field');
-  const bytes = routePdf(128);
-  it.fake.send(OWNER, { document: { file_id: it.fake.stored(bytes), file_size: bytes.length, file_name: 'Dispatch copy.pdf', mime_type: 'application/pdf' }, caption: 'The dispatch copy is ready too.' }, instead()!.id);
-  await it.fake.until(() => it.fake.buttons().some((button) => button.text.includes('dispatch copy is ready too')), 'the note attachment and its caption are present');
-  await tapWhen(it, 'Got it');
-  await tapWhen(it, 'Send: Got it');
-  await it.fake.until(() => app.requests('inf:cards:note-done').length, 'the note completion request');
-  const [id, shown, value] = app.requests('inf:cards:note-done')[0].args;
-  assert.equal(id, initial.id);
-  assert.equal(shown.offerId, initial.offerId);
-  assert.deepEqual(value.answers, [{ name: 'anything_else', values: [], changed: true, written: 'The dispatch copy is ready too.' }]);
-  assert.equal(value.attachedFiles[0].name, 'Dispatch copy.pdf');
-  assert.deepEqual(Buffer.from(value.attachedFiles[0].data, 'base64'), bytes);
-  proof('note-completion.json', JSON.stringify(app.requests('inf:cards:note-done'), null, 2));
+  await it.fake.until(() => it.fake.buttons().some((button) => button.text === 'Got it'), 'the note is visible');
+  it.fake.tap('Got it');
+  const desktopNotice = () => it.fake.sent('answerCallbackQuery').filter((call) => call.params.text?.includes('Infinitary’s window'));
+  await it.fake.until(() => desktopNotice().length, 'the note directs the owner to the window');
+  const old = it.fake.button('Got it');
+  card.offerId = editedOffer;
+  card.body = '<p>The printout moved to the new dispatch folder.</p>';
+  app.save();
+  it.fake.press(old.data, old.messageId);
+  await it.fake.until(() => it.fake.sent('answerCallbackQuery').length === 2, 'the old note button was handled');
+  assert.deepEqual(app.requests('inf:cards:note-done'), []);
+  assert.deepEqual(app.requests('inf:cards:act'), []);
+  assert.ok(it.fake.sent('answerCallbackQuery').every((call) => /Infinitary’s window|out of date/.test(call.params.text ?? '')));
+  proof('note-completion.json', JSON.stringify({ notices: it.fake.sent('answerCallbackQuery').map((call) => call.params.text), noteWrites: app.requests('inf:cards:note-done').length }, null, 2));
 });
 
 test('an offer moved aside during its picture read never reaches Telegram', async (t) => {
@@ -655,13 +658,14 @@ test('an offer moved aside during its picture read never reaches Telegram', asyn
 
 test('a staged preview does not submit and its card remains open for Infinitary', async (t) => {
   const app = replay(t);
-  app.state.cards[0].body = '<p>Choose the route overlay in the preview.</p><input type="range" id="opacity"><script>inf.stage("opacity", 75)</script>';
+  app.state.cards[0].body = '<p>Choose the route overlay in the preview.</p><input type="range" id="opacity"><script>const { stage } = inf; stage("opacity", 75)</script>';
   app.save();
   const it = await use(t, app);
   await tapWhen(it, 'Keep the updated map');
   await it.fake.until(() => it.fake.sent('answerCallbackQuery').some((call) => call.params.text?.includes('Infinitary’s window')), 'the desktop-only preview notice');
   assert.deepEqual(app.requests('inf:cards:act'), []);
   assert.ok(it.fake.buttons().some((button) => button.text === 'Keep the updated map'));
+  proof('staged-preview.json', JSON.stringify({ notices: it.fake.sent('answerCallbackQuery').map((call) => call.params.text), ownerActions: app.requests('inf:cards:act').length }, null, 2));
 });
 
 test('an additional checkbox keeps the default until it is explicitly unticked', async (t) => {
@@ -708,3 +712,52 @@ test('a queued attachment is not sent after the mirrored offer closes', async (t
   await it.fake.until(() => !db.get("SELECT 1 FROM jobs WHERE kind='files'"), 'the closed card’s attachment left the outbox');
   assert.deepEqual(it.fake.sent('sendDocument'), []);
 });
+
+for (const mode of ['rich', 'ordinary picture'] as const) {
+  test(`closure during ${mode} upload preparation sends neither the old picture nor an orphan final reply`, async (t) => {
+    const app = replay(t);
+    app.state.cards[0].place = 'aside';
+    app.save();
+    const it = await use(t, app);
+    if (mode === 'ordinary picture') it.fake.fail('sendRichMessage', 400, 'Rich messages are not available.');
+
+    const open = fs.openAsBlob;
+    let paused = false;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => release = resolve);
+    let openings = 0;
+    const mock = t.mock.method(fs, 'openAsBlob', async (...args: Parameters<typeof open>) => {
+      const blob = await open(...args);
+      if (++openings === (mode === 'rich' ? 1 : 2)) {
+        paused = true;
+        await released;
+      }
+      return blob;
+    });
+    syncBuiltinESMExports();
+    const final = 'I left the route map with the evening dispatcher.';
+    const db = it.service.core.ctx.store;
+    try {
+      app.state.cards[0].place = 'on_stack';
+      app.save();
+      await it.fake.until(() => paused, 'the drawing’s file-backed Blob is ready but the upload has not started');
+      app.state.threads[initial.id] = [{ id: 37, who: 'crewmate', text: final, at: 1798391980607 }];
+      app.state.cards[0].place = 'ended';
+      app.save();
+      await it.fake.until(() => db.get("SELECT 1 FROM cards WHERE source='infinitary' AND status='closed'"), 'the bridge closed its waiting mirror');
+    } finally {
+      release();
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await it.fake.until(() => !db.get("SELECT 1 FROM jobs WHERE kind IN ('card','text','note')"), 'the cancelled outbox settled');
+    assert.equal(it.fake.sent('sendRichMessage').length, mode === 'rich' ? 0 : 1);
+    assert.deepEqual(it.fake.sent('sendPhoto'), []);
+    assert.ok(!it.fake.sent('sendMessage').some((call) => call.params.text?.includes(final)));
+    assert.deepEqual(it.fake.buttons(), []);
+    proof(mode === 'rich' ? 'withdrawn-rich.json' : 'withdrawn-fallback.json', JSON.stringify({
+      mirror: db.get("SELECT status FROM cards WHERE source='infinitary'"),
+      botCalls: it.fake.calls.map((call) => call.method), chat: inspectChat(it),
+    }, null, 2));
+  });
+}
