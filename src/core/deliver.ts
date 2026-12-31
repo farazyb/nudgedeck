@@ -273,7 +273,7 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
     return message.message_id;
   }
 
-  /** A card closed elsewhere and shown as ordinary messages gets its note as a reply, since there is no footer to edit. */
+  /** A card closed elsewhere and shown as ordinary messages gets its note as one reply, since there is no footer to edit. */
   async function note({ id, text }: { id: number; text: string }, work: Work): Promise<void> {
     const card = loadCard(ctx, id);
     const chat = owner(ctx.store)?.chatId;
@@ -281,8 +281,15 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
     const first = cardMessages(ctx, id, card.version)[0];
     if (!first || (JSON.parse(first.data) as Sent).mode === 'rich') return;
     const [page] = paginate(`${label(card.data)}\n${text}`, label(card.data));
+    const noted = cardMessages(ctx, id, card.version, 'closed')[0];
+    if (noted) {
+      await work.telegram.call('editMessageText', { chat_id: chat, message_id: noted.message_id, text: page }).catch((error) => {
+        if (!unchanged(error)) throw error;
+      });
+      return;
+    }
     const sent = await reply(work, chat, page, first.message_id);
-    work.done(() => record(ctx, chat, sent, 'notice', {}, card));
+    work.done(() => record(ctx, chat, sent, 'closed', {}, card));
   }
 
   function reviewText(card: LoadedCard): { text: string; keyboard: object[][] } | undefined {

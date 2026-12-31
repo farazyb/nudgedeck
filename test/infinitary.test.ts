@@ -216,9 +216,30 @@ test('a computer answer closes Telegram, while MCP and hook hosts cannot read or
   assert.equal(it.fake.buttons().length, 0);
   await it.fake.until(() => it.fake.texts().some((line) => line.endsWith('I placed the final printout in the dispatch folder.')), 'the author reply on the ended card');
   assert.equal(inspectChat(it).find((row) => row.text?.includes('final printout'))?.reply, button.messageId);
-  assert.equal(inspectChat(it).find((row) => row.text?.includes('Answered in Infinitary: Keep the updated map.'))?.reply, button.messageId);
+  // The approved plan's closing rule: "Buttons disappear when the card is answered elsewhere, and the message says where and when."
+  const closed = JSON.stringify(inspectChat(it).find((row) => row.id === button.messageId)?.rich);
+  assert.match(closed, /Answered in Infinitary: Keep the updated map\. · 12\/2[678]\/2026, \d/);
+  assert.doesNotMatch(closed, /no longer in front of you/);
+  assert.ok(!it.fake.sent('sendMessage').some((call) => call.params.text?.includes('Answered in Infinitary')), 'the ending is not a second message');
   assert.deepEqual(app.requests('inf:cards:act'), []);
   proof('isolation-and-closure.json', JSON.stringify({ mcp: (await client.listTools()).tools.map((tool) => tool.name), hookRead: hook.card(id) ?? null, chat: inspectChat(it) }, null, 2));
+});
+
+test('a card shown as ordinary messages keeps one closing reply, which ends up saying where and when', async (t) => {
+  const app = replay(t);
+  const it = await use(t, app, 'text');
+  await it.fake.until(() => it.fake.buttons().length, 'the map card as text');
+  const shown = Math.min(...inspectChat(it).filter((row) => row.text?.includes(initial.title)).map((row) => row.id));
+  app.state.cards[0].place = 'aside';
+  app.save();
+  await it.fake.until(() => it.fake.texts().some((line) => line.includes('no longer in front of you')), 'the immediate closing reply');
+  app.state.cards[0].place = 'ended';
+  app.save();
+  await it.fake.until(() => it.fake.texts().some((line) => /Answered in Infinitary: Keep the updated map\. · 12\/2[678]\/2026, \d/.test(line)), 'the ending');
+  const closings = inspectChat(it).filter((row) => /no longer in front of you|Answered in Infinitary/.test(row.text ?? ''));
+  assert.deepEqual(closings.map((row) => row.reply), [shown]);
+  assert.match(closings[0].text, /Answered in Infinitary/);
+  proof('closing-as-text.json', JSON.stringify(inspectChat(it), null, 2));
 });
 
 test('orders and task actions stay on the owner command and pass refusals through', async (t) => {

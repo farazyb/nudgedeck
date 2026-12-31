@@ -56,7 +56,7 @@ export interface Host {
   ask(spec: CardSpec, options?: { key?: string; once?: boolean }): CardView;
   /** Replaces a card with a new version; the old one stops taking answers. */
   revise(id: number, spec: CardSpec): CardView;
-  /** Takes the card's buttons away, saying why. For answers given elsewhere. */
+  /** Takes the card's buttons away, saying why. For answers given elsewhere. Closing it again replaces the reason. */
   close(id: number, note: string): void;
   /** IDs of open cards owned by this extension, for recovery after a restart. */
   openCards(): number[];

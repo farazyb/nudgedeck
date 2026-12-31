@@ -42,7 +42,7 @@ export function reviseCard(ctx: Context, id: number, spec: CardSpec): CardView {
 export function closeCard(ctx: Context, id: number, note: string, neutral = false): void {
   ctx.store.tx(() => {
     const card = loadCard(ctx, id);
-    if (!card || card.status !== 'open') return;
+    if (!card || card.status === 'answered') return;
     ctx.store.run("UPDATE cards SET status='closed', closed_note=? WHERE id=?", note, id);
     dropReview(ctx, card);
     enqueue(ctx, 'refresh', { id }, { once: true });

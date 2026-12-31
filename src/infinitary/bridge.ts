@@ -188,9 +188,8 @@ export function infinitaryExtension(options: {
         const { messages } = thread.parse(await axi().read('inf:cards:thread', [link.remote]));
         if (!alive()) return;
         host.atomic(() => {
-          if (ending && (local.status !== 'answered' || !link.accepted)) {
-            host.tell(local.spec.origin, ending, { card: local.id, requireAnchor: true });
-          }
+          if (ending && local.status !== 'answered') host.close(local.id, ending);
+          else if (ending && !link.accepted) host.tell(local.spec.origin, ending, { card: local.id, requireAnchor: true });
           for (const message of messages) {
             if (message.who === 'captain' || !message.text) continue;
             const key = String(message.id);

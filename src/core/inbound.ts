@@ -173,7 +173,7 @@ function press(ctx: Context, query: CallbackQuery): { text?: string; show_alert?
     else if (kind === 'w') enqueue(ctx, 'prompt', { id, version, question: Number(rest[2]) });
     else if (kind === 'b') cancelReview(ctx, card);
     else if (kind === 'a' || kind === 'y') {
-      if (actionsOf(card.data)[Number(rest[2])]?.requiresDesktop) return { text: 'Use this button in Infinitary’s window. Nothing was sent.', show_alert: true };
+      if (actionsOf(card.data)[Number(rest[2])]?.requiresDesktop) return { text: `Use this button in ${card.data.origin.tool}’s window. Nothing was sent.`, show_alert: true };
       const result =
         kind === 'a'
           ? pressAction(ctx, card, Number(rest[2]))
