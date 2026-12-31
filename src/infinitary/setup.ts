@@ -59,7 +59,7 @@ export async function offerInfinitary(prompt: SetupPrompt, home: Home): Promise<
     const folder = await mkdtemp(join(tmpdir(), 'nudgedeck-setup-'));
     try {
       const { frontCards } = await import('./cards.ts');
-      await frontCards(ownerCommand(command, folder, undefined, current));
+      await frontCards(ownerCommand(command, folder, undefined, { current, atomic: (work) => store.tx(work) }));
       prompt.say('Infinitary command is on.');
     } catch (error) {
       if (!current()) return changed();

@@ -23,6 +23,8 @@ export interface Question {
   required?: boolean;
   /** Used when the owner leaves an optional question alone: option values, or the prefilled text of a text question. */
   default?: string[];
+  /** On this source, checkbox defaults are selected until the owner unticks them. */
+  keepDefaults?: boolean;
 }
 
 /** A button under the card. Pressing it sends every answer with it. */
@@ -74,6 +76,8 @@ export interface FieldAnswer {
   files?: FileRef[];
   /** The owner left it alone and its default was sent. */
   defaulted?: boolean;
+  /** Distinguishes a multi-choice field the owner never touched from one they cleared. */
+  untouched?: boolean;
 }
 
 export interface Answer {

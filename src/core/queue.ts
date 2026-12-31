@@ -10,7 +10,11 @@ export type Lane = 'chat' | 'downloads';
 /** Writes work down before it is done, so a restart finds it. Call inside the transaction that caused it. */
 export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean; ahead?: boolean } = {}): number {
   const lane = options.lane ?? 'chat';
-  const body = JSON.stringify(payload);
+  const shape = payload as { id?: number; card?: { id: number }; ownerSource?: string };
+  const cardId = shape.card?.id ?? (['card', 'note', 'prompt', 'review', 'sent'].includes(kind) ? shape.id : undefined);
+  const source = cardId === undefined ? undefined : ctx.store.get<{ source: string }>('SELECT source FROM cards WHERE id=?', cardId)?.source;
+  const grant = source === undefined ? undefined : ctx.store.meta(`owner-extension:${source}`);
+  const body = JSON.stringify(grant === undefined || shape.ownerSource ? payload : { ...payload, ownerSource: source, ownerSession: Number(grant) });
   // Edits draw the current state when they run, so one waiting edit covers any number of changes.
   if (options.once) {
     const waiting = ctx.store.get<{ id: number }>("SELECT id FROM jobs WHERE kind=? AND payload=? AND status='pending'", kind, body);

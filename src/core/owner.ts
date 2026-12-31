@@ -56,6 +56,7 @@ export function handOver(store: Store): void {
     store.run("DELETE FROM events WHERE 'owner-extension:' || source IN (SELECT key FROM meta)");
     store.run("UPDATE cards SET status='closed' WHERE status='open' AND 'owner-extension:' || source IN (SELECT key FROM meta)");
     store.run('DELETE FROM albums');
+    store.run('DELETE FROM pairing_updates');
     store.run('DELETE FROM messages');
     store.run('DELETE FROM replies WHERE pending=1');
     store.setMeta('generation', String(generation(store) + 1));

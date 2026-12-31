@@ -123,7 +123,7 @@ function form(root: Tree.DocumentFragment, note: boolean): Question[] {
       if (at >= 0) node.parentNode!.childNodes.splice(at, 1);
     }
     return {
-      name, label: title, kind, writeIn, required,
+      name, label: title, kind, writeIn, required, keepDefaults: kind === 'many',
       options: kind === 'text' ? undefined : choices.map(({ selected: _selected, ...option }) => option),
       default: kind === 'text' ? (prefilled ? [prefilled] : undefined) : kind === 'one' ? defaults.slice(0, 1) : defaults,
     };
@@ -163,13 +163,23 @@ export async function presentation(axi: Pick<Axi, 'read'>, card: AppCard, folder
     }
   }
   const note = card.answerDone ?? card.noteDone;
-  const questions = form(root, !card.actions.length && Boolean(note));
+  const isNote = !card.actions.length && Boolean(note);
+  const nativeInput = all(root).some((node) =>
+    (node.tagName === 'input' && attr(node, 'type')?.toLowerCase() === 'hidden' && Boolean(attr(node, 'name')) && enabled(node)) ||
+    (node.tagName === 'script' && /\b(?:inf|fm)\s*(?:\?*\.\s*stage|\[\s*['"]stage['"]\s*\])/.test(node.childNodes.map(text).join(''))));
+  const questions = form(root, isNote);
+  if (isNote && !questions.some((q) => q.name === 'anything_else')) {
+    questions.push({ name: 'anything_else', kind: 'text', label: 'Add words or files when you finish the note' });
+    const slot = parseFragment('<nd-question name="anything_else"></nd-question>').childNodes[0];
+    slot.parentNode = root;
+    root.childNodes.push(slot);
+  }
   const actions = card.actions.map((a) => ({
     id: a.id, label: a.label, skipsRequired: !a.default,
-    requiresDesktop: nativeOnly(a),
+    requiresDesktop: nativeInput || nativeOnly(a),
     danger: a.danger === true || a.confirmDiscard === true || a.variant === 'danger' || a.effect?.confirm === true || a.effect?.integration === 'always' || /^always allow\b/i.test(a.label),
   }));
-  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, requiresDesktop: false, danger: false });
+  if (!actions.length && note) actions.push({ id: NOTE_ACTION, label: note.label, skipsRequired: true, requiresDesktop: nativeInput || questions.some((q) => q.name !== 'anything_else'), danger: false });
   return { origin: { ...TOOL, project: card.projects?.map((row) => row.key).join(', ') || project || TOOL.project }, title: card.title,
     body: serialize(root), questions, actions, pictures: [...images.values()], actionless: !actions.length };
 }
@@ -186,7 +196,7 @@ interface AppAnswer {
 export function answersOf(spec: CardSpec, fields: Record<string, FieldAnswer>): AppAnswer[] {
   return (spec.questions ?? []).flatMap<AppAnswer>((q) => {
     const field = fields[q.name];
-    if (!field) return [];
+    if (!field || field.untouched) return [];
     const { values, text, defaulted } = field;
     // A native note reads its free-text answer from written, not the question values.
     if (q.name === 'anything_else') return text?.trim() ? [{ name: q.name, values: [], changed: true, written: text.trim() }] : [];

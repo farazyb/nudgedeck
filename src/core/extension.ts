@@ -67,7 +67,7 @@ export interface Host {
   returned(id: number): void;
   /** A message that asks nothing. `card` puts it under that card. Returns what `delivery` follows. */
   tell(origin: Origin, text: string, options?: { title?: string; card?: number; replyTo?: number }): number[];
-  sendFiles(origin: Origin, paths: string[], options?: { caption?: string; card?: number; key?: string }): Promise<SendFilesResult>;
+  sendFiles(origin: Origin, paths: string[], options?: { caption?: string; card?: number; key?: string; admit?: () => Promise<boolean> }): Promise<SendFilesResult>;
   /** Waits for queued messages to reach Telegram, up to the time given. */
   delivery(queued: number[], milliseconds: number, signal?: AbortSignal): Promise<Delivery>;
   /** Events arrive at least once, in order, and survive a restart. */

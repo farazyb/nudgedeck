@@ -40,7 +40,7 @@ export async function sendFiles(
   origin: Origin,
   paths: string[],
   /** `since` counts the disconnects when the bot was found set up: copying takes a while, and one meanwhile refuses them. */
-  options: { caption?: string; card?: CardRef; since: number; ownerSession?: number; ownerSource?: string; key?: string; extensionFiles?: string },
+  options: { caption?: string; card?: CardRef; since: number; ownerSession?: number; ownerSource?: string; key?: string; extensionFiles?: string; admit?: () => Promise<boolean> },
 ): Promise<SendFilesResult> {
   const limit = ctx.connect().sendLimit;
   const prior = options.key ? ctx.store.meta(options.key) : undefined;
@@ -95,6 +95,17 @@ export async function sendFiles(
     from.push(path);
   }
 
+  if (options.admit) {
+    try {
+      if (!(await options.admit())) {
+        dropStaged(sent);
+        return { sent: [], refused: [], queued: [] };
+      }
+    } catch (error) {
+      dropStaged(sent);
+      throw error;
+    }
+  }
   const head = label({ origin });
   const card = options.card;
   const queued: number[] = [];
@@ -104,7 +115,15 @@ export async function sendFiles(
       refused.push(...from.map((path) => ({ path, reason: 'NudgeDeck was disconnected' })));
       return;
     }
+    if (options.admit && card) {
+      const current = loadCard(ctx, card.id);
+      if (current?.status !== 'open' || current.version !== card.version) {
+        dropStaged(sent.splice(0));
+        return;
+      }
+    }
     if (options.key) ctx.store.setMeta(options.key, JSON.stringify(refused));
+    const pin = options.admit ? { key: options.key } : undefined;
     const { ownerSession, ownerSource } = options;
     const full = options.caption ? `${head}\n${options.caption}` : head;
     // A longer note than a caption holds goes first as its own message.
@@ -112,7 +131,7 @@ export async function sendFiles(
     if (!fits && sent.length) queued.push(...say(ctx, options.caption!, { head, origin, card, ownerSession, ownerSource }));
     for (let i = 0; i < sent.length; i += GROUP) {
       const last = i + GROUP >= sent.length;
-      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), originals: from.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card, ownerSession, ownerSource }));
+      queued.push(enqueue(ctx, 'files', { files: sent.slice(i, i + GROUP), originals: from.slice(i, i + GROUP), caption: last && fits ? full : head, origin, card, ownerSession, ownerSource, pin }));
     }
     for (const notice of notices) say(ctx, notice, { head, origin, card, ownerSession, ownerSource });
   });

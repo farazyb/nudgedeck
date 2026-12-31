@@ -53,17 +53,26 @@ interface Download {
 /** A file's own words, when the file itself did not get through. */
 const lost = (file: Attachment): string => (file.words ? `About ${fileName(file.name)}, which was not received: ${file.words}` : '');
 
+const isOwner = (who: Owner | undefined, from?: { id: number }, chat?: { id: number; type: string }): boolean =>
+  Boolean(who && from && chat && from.id === who.userId && chat.id === who.chatId && chat.type === 'private');
+
+export function currentOwnerUpdate(who: Owner | undefined, update: Update): boolean {
+  const message = update.message ?? update.edited_message;
+  return isOwner(who, message?.from, message?.chat) || isOwner(who, update.callback_query?.from, update.callback_query?.message?.chat);
+}
+
 /** Returns work for after the update is committed, such as stopping a button's spinner, to be done by the bot that received it. */
 export function handleUpdate(ctx: Context, listeners: Listeners, update: Update, albumAt: () => void, pairingOnly = false): ((telegram: Telegram) => Promise<void>) | undefined {
   const who = owner(ctx.store);
-  const isOwner = (from?: { id: number }, chat?: { id: number; type: string }): boolean =>
-    Boolean(who && from && chat && from.id === who.userId && chat.id === who.chatId && chat.type === 'private');
-
-  if (pairingOnly && (!update.message || isOwner(update.message.from, update.message.chat))) return undefined;
+  if (pairingOnly && currentOwnerUpdate(who, update)) {
+    ctx.store.run('INSERT OR IGNORE INTO pairing_updates(id,payload) VALUES(?,?)', update.update_id, JSON.stringify(update));
+    return undefined;
+  }
+  if (pairingOnly && !update.message) return undefined;
 
   if (update.callback_query) {
     const query = update.callback_query;
-    if (!isOwner(query.from, query.message?.chat)) return undefined;
+    if (!isOwner(who, query.from, query.message?.chat)) return undefined;
     const toast = press(ctx, query);
     // Telegram refuses a notice over 200 characters.
     if (toast.text) toast.text = cut(toast.text, 200);
@@ -74,7 +83,7 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
 
   if (update.edited_message) {
     const message = update.edited_message;
-    if (isOwner(message.from, message.chat)) {
+    if (isOwner(who, message.from, message.chat)) {
       say(ctx, 'Edits are not passed on. Send the corrected message again.', { replyTo: message.message_id });
     }
     return undefined;
@@ -82,7 +91,7 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
 
   const message = update.message;
   if (!message) return undefined;
-  if (!isOwner(message.from, message.chat)) {
+  if (!isOwner(who, message.from, message.chat)) {
     if (pairingState(ctx.store, ctx.now()).state !== 'waiting') return undefined;
     const paired = tryPairing(ctx.store, message, ctx.now());
     if (paired) welcome(ctx, paired, who);

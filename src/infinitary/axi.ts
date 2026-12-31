@@ -30,7 +30,7 @@ export interface Axi {
 type ReadChannel = 'inf:conversation:thread' | 'inf:cards:list' | 'inf:cards:places' | 'inf:cards:past' | 'inf:cards:thread' | 'inf:cards:picture' | 'inf:cards:file' | 'inf:tasks:board';
 type WriteChannel = 'inf:cards:act' | 'inf:cards:note-done' | 'inf:cards:reply' | 'inf:converse' | 'inf:task:steer' | 'inf:task:run';
 
-export function ownerCommand(path: string | undefined, scratch: string, signal?: AbortSignal, authorized?: () => boolean): Axi {
+export function ownerCommand(path: string | undefined, scratch: string, signal?: AbortSignal, grant?: { current(): boolean; atomic<T>(work: () => T): T }): Axi {
   async function invoke<T>(channel: ReadChannel | WriteChannel, args: unknown[]): Promise<T> {
     if (!path) throw new Refused(NOT_FOUND);
     signal?.throwIfAborted();
@@ -43,25 +43,29 @@ export function ownerCommand(path: string | undefined, scratch: string, signal?:
         flags.push('--input', input);
       }
       // Preparing the request yields; a grant checked by the caller may have expired since.
-      signal?.throwIfAborted();
-      if (authorized && !authorized()) throw new Refused('The Telegram owner or bridge grant changed. Nothing was sent to Infinitary.');
       return await new Promise<T>((resolve, reject) => {
-        execFile(path, flags, { signal, timeout: 25_000, maxBuffer: 96 * 1024 * 1024 }, (failure, stdout, stderr) => {
-          let result: { channel?: string; value?: T; error?: string; code?: string } | undefined;
-          try { result = JSON.parse(stdout); } catch { /* The launcher can fail before the JSON command runs. */ }
-          if (typeof result?.error === 'string') return reject(new Refused(result.error));
-          const launcher = (stderr.trim() || stdout.trim());
-          const said = /^error: ([^\r\n]+)\r?\ncode: (NO_CHANNEL|REFUSED)(?:\r?\n|$)/.exec(launcher);
-          if (failure && said && !said[1].startsWith('"')) return reject(new Refused(said[1]));
-          if (failure && launcher.startsWith('error:')) {
-            try {
-              const refused = decode(launcher) as { error?: unknown };
-              if (typeof refused.error === 'string') return reject(new Refused(refused.error));
-            } catch { /* An incomplete response does not establish that a write was refused. */ }
-          }
-          if (failure || result?.channel !== channel || !Object.hasOwn(result, 'value')) return reject(new Error(NO_RESULT));
-          resolve(result.value as T);
-        });
+        const start = () => {
+          signal?.throwIfAborted();
+          if (grant && !grant.current()) throw new Refused('The Telegram owner or bridge grant changed. Nothing was sent to Infinitary.');
+          execFile(path, flags, { signal, timeout: 25_000, maxBuffer: 96 * 1024 * 1024 }, (failure, stdout, stderr) => {
+            let result: { channel?: string; value?: T; error?: string; code?: string } | undefined;
+            try { result = JSON.parse(stdout); } catch { /* The launcher can fail before the JSON command runs. */ }
+            if (typeof result?.error === 'string') return reject(new Refused(result.error));
+            const launcher = (stderr.trim() || stdout.trim());
+            const said = /^error: ([^\r\n]+)\r?\ncode: (NO_CHANNEL|REFUSED)(?:\r?\n|$)/.exec(launcher);
+            if (failure && said && !said[1].startsWith('"')) return reject(new Refused(said[1]));
+            if (failure && launcher.startsWith('error:')) {
+              try {
+                const refused = decode(launcher) as { error?: unknown };
+                if (typeof refused.error === 'string') return reject(new Refused(refused.error));
+              } catch { /* An incomplete response does not establish that a write was refused. */ }
+            }
+            if (failure || result?.channel !== channel || !Object.hasOwn(result, 'value')) return reject(new Error(NO_RESULT));
+            resolve(result.value as T);
+          });
+        };
+        if (grant) grant.atomic(start);
+        else start();
       });
     } finally {
       if (folder) await rm(folder, { recursive: true, force: true });

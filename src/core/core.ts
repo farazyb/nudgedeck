@@ -84,12 +84,17 @@ export class Core {
           // Disabling a grant discards relay jobs, not the owner's received files. Runs can only claim jobs after this transaction.
           store.run(`DELETE FROM replies WHERE pending=1 AND id IN (
             SELECT json_extract(payload,'$.target.replyId') FROM jobs WHERE kind='download' AND json_extract(payload,'$.ownerSource')=?)`, source);
+          for (const { key } of store.all<{ key: string }>(`SELECT json_extract(payload,'$.pin.key') AS key
+            FROM jobs WHERE kind='files' AND json_extract(payload,'$.ownerSource')=? AND json_type(payload,'$.pin.key')='text'`, source)) {
+            store.setMeta(key, undefined);
+          }
           store.run(`DELETE FROM jobs WHERE json_extract(payload,'$.ownerSource')=? OR (
-            kind IN ('card','prompt','review','sent') AND json_extract(payload,'$.id') IN (SELECT id FROM cards WHERE source=?))`, source, source);
+            kind IN ('card','prompt','review','sent','note') AND json_extract(payload,'$.id') IN (SELECT id FROM cards WHERE source=?))`, source, source);
           store.run('DELETE FROM events WHERE source=?', source);
           for (const { id } of store.all<{ id: number }>("SELECT id FROM cards WHERE source=? AND status='open'", source)) {
-            closeCard(this.ctx, id, 'This connection is no longer enabled.');
+            closeCard(this.ctx, id, 'This connection is no longer enabled.', true);
           }
+          store.run("UPDATE cards SET closed_note=? WHERE source=? AND status='closed'", 'This connection is no longer enabled.', source);
         }
       });
       dropPictures(this.ctx);
@@ -104,9 +109,11 @@ export class Core {
     }
     const listeners = this.listeners();
     const ready = (): boolean => this.ready;
-    const failed = deliveryFailed(this.ctx);
+    const active = (source: string) => this.ctx.store.meta(`owner-extension:${source}`) === undefined ||
+      extensions.some((extension) => extension.name === source && extension.ownerSession === generation(this.ctx.store));
+    const failed = deliveryFailed(this.ctx, active);
     this.running.push(
-      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed, this.options.pairingOnly),
+      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx, active), ...commandList(this.ctx, listeners) }, ready, failed, this.options.pairingOnly),
     );
     if (!this.options.pairingOnly) {
       this.running.push(runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed));
@@ -114,7 +121,7 @@ export class Core {
       this.flushAlbums(listeners, 0);
       this.loops.push(this.dispatch());
     }
-    this.loops.push(this.poll(listeners));
+    this.loops.push(this.resumePolling(listeners));
   }
 
   /** Ends every wait, ahead of `stop`, so callers can still be answered. */
@@ -217,7 +224,7 @@ export class Core {
           connected();
           return { since: disconnects(ctx.store), card: ref(options?.card) };
         });
-        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, extensionFiles: ownerSession === undefined ? undefined : filesPath(), key: options?.key && stateKey(`file:${options.key}`) });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, extensionFiles: ownerSession === undefined ? undefined : filesPath(), key: options?.key && stateKey(`file:${options.key}`), admit: options?.admit });
       },
       delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
       listen: (handler, options) => {
@@ -288,6 +295,26 @@ export class Core {
       this.abort.signal.addEventListener('abort', done);
       if (this.abort.signal.aborted) done();
     });
+  }
+
+  private async resumePolling(listeners: Listeners): Promise<void> {
+    const { ctx } = this;
+    if (!this.options.pairingOnly) {
+      for (const { id } of ctx.store.all<{ id: number }>('SELECT id FROM pairing_updates ORDER BY id')) {
+        if (this.abort.signal.aborted) return;
+        const token = ctx.home.token();
+        if (!token) break;
+        const after = ctx.store.tx(() => {
+          const row = ctx.store.get<{ payload: string }>('SELECT payload FROM pairing_updates WHERE id=?', id);
+          if (!row) return;
+          const after = handleUpdate(ctx, listeners, JSON.parse(row.payload) as Update, () => this.flushAlbums(listeners, ALBUM_QUIET));
+          ctx.store.run('DELETE FROM pairing_updates WHERE id=?', id);
+          return after;
+        });
+        await after?.(ctx.connect(token)).catch((error) => ctx.log(errorText(error)));
+      }
+    }
+    await this.poll(listeners);
   }
 
   private async poll(listeners: Listeners): Promise<void> {

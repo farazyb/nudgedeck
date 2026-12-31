@@ -1,4 +1,4 @@
-import { own, takesWriteIn, type Draft } from './draft.ts';
+import { own, shownPicks, takesWriteIn, type Draft } from './draft.ts';
 import { actionsOf, type CardSpec, type Option, type Question } from './model.ts';
 
 /** A card as it sits in the chat: pictures or text, with the places where buttons go. */
@@ -37,7 +37,7 @@ export function optionKey(option: Option, index: number): { key: string; label: 
 function questionRows(spec: CardSpec, draft: Draft, id: number, version: number, qi: number, prefix: boolean): Button[][] {
   const q = spec.questions![qi];
   const tag = prefix ? `${qi + 1}` : '';
-  const picked = own(draft.picks, q.name) ?? [];
+  const picked = shownPicks(q, draft);
   const rows: Button[][] = (q.options ?? []).map((option, oi) => {
     const { key, label } = optionKey(option, oi);
     const on = picked.includes(option.value);

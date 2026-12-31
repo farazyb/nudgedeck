@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,11 @@ if (state.problem === 'off') {
 const args = path ? JSON.parse(readFileSync(path, 'utf8')) : [];
 let value;
 const append = (entry) => appendFileSync(join(dir, 'requests.jsonl'), `${JSON.stringify(entry)}\n`);
+async function pause() {
+  if (state.pause !== channel) return;
+  const end = Date.now() + 8000;
+  while (!existsSync(join(dir, 'release-media')) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 20));
+}
 const card = state.cards.find((one) => one.id === args[0]);
 switch (channel) {
   case 'inf:cards:places': value = { places: state.cards.map((one) => ({ id: one.id, place: { place: one.place } })), rows: [] }; break;
@@ -31,6 +36,7 @@ switch (channel) {
       process.stdout.write(JSON.stringify({ error: 'That is not the name of a card picture.' }));
       process.exit(1);
     }
+    await pause();
     value = state.pictures[args[0]];
     break;
   case 'inf:cards:thread': value = { cardId: args[0], messages: state.threads?.[args[0]] ?? [] }; break;

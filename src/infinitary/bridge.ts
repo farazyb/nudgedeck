@@ -26,6 +26,7 @@ interface Mirror {
   messages: string[];
   accepted?: string;
   restore?: boolean;
+  drain?: boolean;
 }
 
 const task = z.object({
@@ -93,18 +94,25 @@ export function infinitaryExtension(options: {
         return next;
       }
       let client: Axi | undefined;
-      const axi = () => client ??= ownerCommand(options.command, staging(), host.stopping, alive);
+      const axi = () => client ??= ownerCommand(options.command, staging(), host.stopping, { current: alive, atomic: (work) => host.atomic(work) });
       let health = host.state('health');
       const notice = (message: string, local?: number) => {
         if (host.available()) host.tell(TOOL, message, { card: local !== undefined && host.card(local) ? local : undefined });
       };
       const alive = () => host.available() && !host.stopping.aborted;
 
+      async function stillFront(app: AppCard): Promise<boolean> {
+        if (!alive()) return false;
+        const shown = fingerprint(app);
+        const current = (await frontCards(axi())).find((row) => row.id === app.id);
+        return alive() && current !== undefined && fingerprint(current) === shown;
+      }
+
       async function sendCardFiles(app: AppCard, link: Mirror, local: CardView): Promise<void> {
         for (const file of app.files ?? []) {
           if (!alive()) return;
           const key = sha(`file\n${app.id}\n${file.id}\n${file.sha256}`);
-          if (host.state(key)) continue;
+          if (host.state(key) || host.state(`file:${key}`)) continue;
           const limit = host.fileSendLimit();
           if (file.bytes > limit) {
             // A later restart on the local Bot API can raise the limit for the same file.
@@ -117,11 +125,11 @@ export function infinitaryExtension(options: {
           }
           try {
             const path = await verifiedFile(axi(), app.id, file, staging());
-            // File-queue commit uses the same durable key if we stop before recording the file here.
-            if (!alive()) return;
-            const queued = await host.sendFiles(local.spec.origin, [path], { card: local.id, key });
-            if (!queued.refused.length) await rm(path, { force: true });
-            host.save(key, 'seen');
+            try {
+              if (!alive()) return;
+              // Check after materialization, including the copy the outbox will use.
+              await host.sendFiles(local.spec.origin, [path], { card: local.id, key, admit: () => stillFront(app) });
+            } finally { await rm(path, { force: true }); }
           } catch (error) {
             if (host.stopping.aborted) return;
             if (error instanceof Refused) {
@@ -134,10 +142,11 @@ export function infinitaryExtension(options: {
         }
       }
 
-      async function show(app: AppCard, link: Mirror | undefined, project?: string): Promise<Mirror> {
+      async function show(app: AppCard, link: Mirror | undefined, project?: string): Promise<Mirror | undefined> {
         const folder = await mkdtemp(join(staging(), 'card-'));
         try {
           const spec = await presentation(axi(), app, folder, project);
+          if (!(await stillFront(app))) return;
           return host.atomic(() => {
             const local = link && host.card(link.id) ? host.revise(link.id, spec) : host.ask(spec, { key: `card:${app.id}` });
             const row = { remote: app.id, id: local.id, local: local.version, shown: fingerprint(app),
@@ -175,17 +184,43 @@ export function infinitaryExtension(options: {
         }
       }
 
+      async function relayThread(link: Mirror, local: CardView): Promise<void> {
+        const { messages } = thread.parse(await axi().read('inf:cards:thread', [link.remote]));
+        if (!alive()) return;
+        host.atomic(() => {
+          for (const message of messages) {
+            if (message.who === 'captain' || !message.text) continue;
+            const key = String(message.id);
+            if (link.messages.includes(key)) continue;
+            host.tell(local.spec.origin, message.text, { card: local.id });
+            link.messages.push(key);
+          }
+          link.drain = false;
+          save();
+        });
+      }
+
       async function sync() {
         if (!alive()) return;
         const cards = await frontCards(axi());
         if (!alive()) return;
         const ids = new Set(cards.map((app) => app.id));
         for (const link of links.values()) {
-          if (!link.visible || ids.has(link.remote)) continue;
+          if ((!link.visible && !link.drain) || ids.has(link.remote)) continue;
+          const mirrored = host.card(link.id);
+          if (!link.visible) {
+            if (mirrored) await relayThread(link, mirrored).catch(() => undefined);
+            continue;
+          }
           let ending: { ending?: { at?: number; how?: string; line?: string; label?: string; by?: string }; ended?: { at?: number; line?: string } } | null = null;
           try { ending = await axi().read('inf:cards:past', [link.remote]); } catch { /* The front listing already establishes it is not answerable. */ }
           if (!alive()) return;
           const detail: { at?: number; how?: string; line?: string; label?: string } | undefined = ending?.ended ?? ending?.ending;
+          if (detail && mirrored) {
+            try { await relayThread(link, mirrored); }
+            catch { link.drain = true; }
+          }
+          if (!alive()) return;
           const details = detail && (detail.line || detail.how && (detail.how === 'chose'
             ? `Answered in Infinitary${detail.label ? `: ${detail.label}` : ''}.` : 'Closed in Infinitary.'));
           const at = detail?.at && Number.isFinite(detail.at) ? ` · ${new Date(detail.at).toLocaleString('en')}` : '';
@@ -215,21 +250,11 @@ export function infinitaryExtension(options: {
             if (!link?.visible || link.restore || shown !== link.shown || !current || current.closedNote === 'This connection is no longer enabled.') {
               link = await show(card, link, (card.taskId && taskProjects.get(card.taskId)) || current?.spec.origin.project);
             }
+            if (!link) continue;
             const local = host.card(link.id);
             if (!local || !alive()) return;
             await sendCardFiles(card, link, local);
-            const messages = thread.parse(await axi().read('inf:cards:thread', [card.id])).messages;
-            if (!alive()) return;
-            host.atomic(() => {
-              for (const message of messages) {
-                if (message.who === 'captain' || !message.text) continue;
-                const key = String(message.id);
-                if (link!.messages.includes(key)) continue;
-                host.tell(local.spec.origin, message.text, { card: local.id });
-                link!.messages.push(key);
-              }
-              save();
-            });
+            await relayThread(link, local);
           } catch (error) {
             // A card that cannot be read must not stop task commands, plain messages, or other cards.
             if (!alive()) return;
