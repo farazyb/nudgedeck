@@ -115,10 +115,8 @@ test('a request Telegram refuses returns no decision and keeps the refusal as it
   t.after(() => it.close());
   const host = it.service.core.host('native-hooks');
   for (const method of ['sendRichMessage', 'sendPhoto', 'sendMessage']) it.fake.fail(method, 400, 'Bad Request: not today');
-  const asked = call(it, claude, bash);
-  await it.fake.until(() => host.openCards().length, 'new approval');
-  const [id] = host.openCards();
-  assert.deepEqual(await asked, {});
-  assert.equal(host.card(id)?.status, 'closed');
-  assert.match(host.card(id)?.closedNote ?? '', /^Telegram refused this question/);
+  assert.deepEqual(await call(it, claude, bash), {});
+  // The refused card can open and close before anyone looks, so read it by its number: the first of a new world.
+  assert.equal(host.card(1)?.status, 'closed');
+  assert.match(host.card(1)?.closedNote ?? '', /^Telegram refused this question/);
 });

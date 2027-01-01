@@ -44,9 +44,10 @@ export class FakeTelegram {
     this.server = createServer((request, response) => void this.handle(request, response));
   }
 
-  static async start(): Promise<FakeTelegram> {
+  /** A fixed port lets a service that outlives one stand-in find the next. */
+  static async start(port = 0): Promise<FakeTelegram> {
     const fake = new FakeTelegram();
-    await new Promise<void>((resolve) => fake.server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => fake.server.listen(port, '127.0.0.1', resolve));
     fake.url = `http://127.0.0.1:${(fake.server.address() as { port: number }).port}`;
     return fake;
   }
@@ -133,7 +134,10 @@ export class FakeTelegram {
     return [...this.chat.values()].map((m) => m.params.text ?? m.params.caption ?? '').filter(Boolean);
   }
 
-  async until(check: () => unknown, what = 'the expected call', milliseconds = 15_000): Promise<void> {
+  /** How long `until` waits; a test whose service draws with a real browser raises it. */
+  patience = 15_000;
+
+  async until(check: () => unknown, what = 'the expected call', milliseconds = this.patience): Promise<void> {
     const end = Date.now() + milliseconds;
     while (!check()) {
       if (Date.now() > end) throw new Error(`timed out waiting for ${what}; calls: ${this.calls.map((c) => c.method).join(', ')}`);

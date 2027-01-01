@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { defaultHome } from '../core/paths.ts';
 
 const LABEL = 'dev.nudgedeck';
 
@@ -9,6 +10,8 @@ export interface Launch {
   node: string;
   main: string;
   home?: string;
+  /** Where macOS keeps what the service says; Linux keeps it in the journal. */
+  log?: string;
 }
 
 export function unitFile(platform = process.platform, user = homedir()): string {
@@ -18,9 +21,10 @@ export function unitFile(platform = process.platform, user = homedir()): string 
 const xml = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const unit = (s: string): string => `"${s.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
 
-export function unitText({ node, main, home }: Launch, platform = process.platform): string {
+export function unitText({ node, main, home, log }: Launch, platform = process.platform): string {
   if (platform === 'darwin') {
     const env = home ? `<key>EnvironmentVariables</key><dict><key>NUDGEDECK_HOME</key><string>${xml(home)}</string></dict>` : '';
+    const output = log ? `<key>StandardErrorPath</key><string>${xml(log)}</string>` : '';
     return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -29,6 +33,7 @@ export function unitText({ node, main, home }: Launch, platform = process.platfo
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 ${env}
+${output}
 </dict></plist>
 `;
   }
@@ -64,8 +69,24 @@ export function installAutostart(launch: Launch): void {
     run('launchctl', ['bootstrap', domain, path]);
   } else {
     run('systemctl', ['--user', 'daemon-reload']);
-    run('systemctl', ['--user', 'enable', '--now', 'nudgedeck']);
+    run('systemctl', ['--user', 'enable', 'nudgedeck']);
+    // Also starts it; one already running takes up what setup or an update changed.
+    run('systemctl', ['--user', 'restart', 'nudgedeck']);
   }
+}
+
+/** Whether a start-up entry's text starts the copy that keeps its files in `dir`. */
+export function startsHome(text: string, dir: string, platform = process.platform): boolean {
+  if (!text.includes('NUDGEDECK_HOME')) return dir === defaultHome({}, platform);
+  return platform === 'darwin'
+    ? text.includes(`<key>NUDGEDECK_HOME</key><string>${xml(dir)}</string>`)
+    : text.includes(`Environment=${unit(`NUDGEDECK_HOME=${dir}`)}\n`);
+}
+
+/** Whether this computer starts that copy at login. */
+export function autostarts(dir: string): boolean {
+  const path = unitFile();
+  return existsSync(path) && startsHome(readFileSync(path, 'utf8'), dir);
 }
 
 export function removeAutostart(): boolean {

@@ -1,35 +1,70 @@
 # NudgeDeck
 
-Your AI tools ask, you answer from your phone.
+Your AI agents send you text, files and questions in Telegram, and you answer from your phone.
 
-NudgeDeck is a small service on your own computer. A coding agent or any other tool that speaks [MCP](https://modelcontextprotocol.io) can ask you a question; it arrives in Telegram through a bot that only you own, and your answer goes back to the tool that asked. There is no shared server and no account to create with us.
+```sh
+npm install -g nudgedeck && nudgedeck setup
+```
 
-**Chats with Telegram bots are not end-to-end encrypted.** Telegram's servers can read what your tools ask and what you answer. Do not send secrets through the bot.
+Linux or macOS, Node.js 22.13 or newer. [Details and troubleshooting](#install).
 
-## What you need
+NudgeDeck is a small service on your own computer. A coding agent, or any tool that speaks [MCP](https://modelcontextprotocol.io), sends through a Telegram bot that only you own. There is no shared server and no account to create with us.
 
-- Linux or macOS
-- Node.js 22.13 or newer
-- Telegram on your phone
-- Chrome, Chromium, Edge or Brave, to draw questions as pictures. Without one, setup offers to download a small Chromium; without any, questions arrive as plain text with the same buttons.
+**Chats with Telegram bots are not end-to-end encrypted.** Telegram's servers can read what your tools send and what you answer. Do not send secrets through the bot.
+
+Version 0.1.0 carries text and files. **Voice messages are not turned into text in this version.**
 
 ## Install
 
-NudgeDeck is not published to npm yet. From a copy of this repository:
+You need:
+
+- Linux or macOS ([Windows is not supported](#windows))
+- [Node.js](https://nodejs.org/en/download) 22.13 or newer, with npm. Check with `node --version`; the version in many Linux distributions is older.
+- Telegram on your phone
+- Chrome, Chromium, Edge or Brave, to draw questions as pictures. Without one, setup offers to download a small Chromium; without any, questions arrive as plain text with the same buttons. The downloaded one cannot start on some Linux systems that block its sandbox: then install Chrome, Chromium, Edge or Brave on the system and run `nudgedeck setup` again.
 
 ```sh
-npm install
-npm install -g .
+npm install -g nudgedeck
 nudgedeck setup
 ```
 
-Setup asks you to make a bot with [@BotFather](https://t.me/BotFather), takes the token without showing it, and gives you a one-time code to send to your bot. The code works once, for ten minutes. From then on the bot obeys your account alone: anyone else gets no answer.
+If npm says permission denied (`EACCES`), do not use `sudo`. [Install Node.js with a version manager](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally), then run the command again.
 
-Use a bot made for NudgeDeck only. Telegram lets one program listen to a bot.
+## Set up
+
+`nudgedeck setup` asks, in this order:
+
+1. **Your bot's token.** In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot`, and give the bot a name and a username ending in `bot`. Paste the token BotFather gives you. It is not shown as you type. Use a bot made for NudgeDeck only: Telegram lets one program listen to a bot.
+2. **A one-time code.** Setup shows a code and a link. Open the link on your phone and tap **Start**, or send the code to your bot. The code works once, for ten minutes. From then on the bot obeys your account alone: anyone else gets no answer.
+3. **Light or dark** cards. Press Enter to keep light.
+4. **A browser download**, only if no installed browser can draw cards. Press Enter to accept it.
+5. **Telegram's local Bot API server**, for [files over Telegram's limits](#large-files). Press Enter to skip it.
+6. **Connections to your tools.** If it finds Claude Code, answer `y` to install the NudgeDeck plugin. If it finds Codex, answer `y` to install the approval hook when you use Codex. The commands setup then prints are for other tools; with the plugin installed, Claude Code needs none of them.
+7. **Start at login.** Answer `y` and NudgeDeck runs now and every time you log in. Answer `n` and run `nudgedeck start` when you want it.
+
+`nudgedeck status` shows the bot, its owner, how cards are drawn and whether the service is running.
+
+### Try it
+
+With the plugin installed, start a new Claude Code session in a folder and say:
+
+> Use NudgeDeck to send me a short hello, and send me one file from this folder.
+
+The message and the file arrive in your bot chat.
+
+Claude Code decides whether to ask you first. In auto mode, its usual starting mode, it approves or blocks most actions itself, so no question reaches your phone. In manual mode (Shift+Tab switches modes) it asks on the computer and in Telegram, once to send the message and once to send the file; tap **Allow once** in either place. If auto mode blocks the send, switch to manual mode and ask again.
+
+### Starting at login
+
+On Linux this is a systemd user service (`nudgedeck`); see its log with `journalctl --user -u nudgedeck`. It starts when you log in. On a computer nobody logs in to, such as a server, also run `loginctl enable-linger`.
+
+On macOS it is a LaunchAgent (`dev.nudgedeck`); its log is `service.log` in NudgeDeck's folder.
+
+Change your mind with `nudgedeck autostart on` or `off`. The entry names the Node.js it was set up with, so after changing Node versions, run `npm install -g nudgedeck` and `nudgedeck setup` again.
 
 ## Connect your tools
 
-Setup offers a Claude Code plugin and a Codex approval hook when it finds those programs. The Claude Code plugin already connects MCP and includes a short skill. For Codex, or Claude Code without the plugin, use the commands below. `nudgedeck connect` prints them again.
+The Claude Code plugin already connects MCP and includes a short skill. For Codex, or Claude Code without the plugin:
 
 ```sh
 claude mcp add --scope user nudgedeck -- nudgedeck mcp claude-code
@@ -42,98 +77,80 @@ For Cursor and other tools, add this to their MCP settings:
 { "mcpServers": { "nudgedeck": { "command": "nudgedeck", "args": ["mcp", "cursor"] } } }
 ```
 
-The name after `mcp` is what the chat shows under each message. A tool reads only the questions asked under its own name, so give each tool its own.
+The name after `mcp` is what the chat shows under each message. A tool reads only the questions asked under its own name, so give each tool its own. `nudgedeck connect` prints these commands again.
 
 A tool that connects by address instead of starting a command uses `nudgedeck connect <name>`, which writes that name's key to a private file and says where to send it. Prefer the command: while the service is stopped, another program on the computer could take the port and be sent the key.
 
-| Tool        | What it does |
+| MCP tool    | What it does |
 | ----------- | ------------ |
-| `ask`       | Puts a question on your phone and waits briefly. If you have not answered, the tool gets a question number and carries on. |
-| `collect`   | Fetches the answer later, with any replies and files you sent. |
 | `tell`      | Sends a message that needs no answer. |
 | `send_file` | Sends files from the computer to your phone, unchanged and under their own names. |
+| `ask`       | Puts a question on your phone and waits briefly. If you have not answered, the tool gets a question number and carries on. |
+| `collect`   | Fetches the answer later, with any replies and files you sent. |
 
-An MCP question stays open for as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again; change the wording to ask anew. `tell` and `send_file` say whether Telegram has confirmed the message, and give the reason when it will not be tried again.
+`tell` and `send_file` say whether Telegram has confirmed the message, and give the reason when it will not be tried again. A question stays open as long as it takes, across restarts. Asking the same thing again returns the same question, or its answer, instead of sending it again.
 
-A question with a default is optional unless it says otherwise, and a required question takes no default.
+## What each tool can and cannot do
 
-## Native questions and approvals
+| Tool | Text, files and questions through MCP | Its own prompts in Telegram |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/hooks#permissionrequest) | Yes | Its multiple-choice questions and permission requests. Not specialized prompts, such as leaving plan mode. |
+| [Codex](https://developers.openai.com/codex/hooks#permissionrequest) | Yes | Approval requests, only while you are `/away`. Not its own questions. |
+| [Cursor](https://cursor.com/docs/agent/hooks) | Yes | No. Its hooks can allow or block commands; NudgeDeck does not connect them. |
+| [Gemini CLI](https://geminicli.com/docs/hooks/reference/) | Yes | No. Its hooks can block a tool before it runs; NudgeDeck does not connect them. |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) | Yes | No. Copilot CLI has a `permissionRequest` hook that can allow or deny; NudgeDeck does not connect it. |
+| [OpenCode](https://opencode.ai/docs/server/) | Yes | No. Its server API takes replies to permission requests and questions; NudgeDeck does not connect to it. |
 
-- **Claude Code:** Its multiple-choice questions and permission requests can appear in Telegram while its normal prompt remains usable. If you answer in Claude Code, NudgeDeck closes the Telegram card when it learns the prompt ended. For a long-running command approved on the computer, that can be as late as command completion. **Always allow** appears only for allow rules Claude Code suggests saving, and requires a second tap. NudgeDeck does not change permission modes. Specialized prompts such as leaving plan mode stay on the computer.
-- **Codex:** In a new Codex session, open `/hooks` to review and trust the NudgeDeck hook. NudgeDeck starts in **here** mode: approvals appear only on the computer. Send `/away` in Telegram, or run `nudgedeck away`, to receive supported approvals in Telegram. Codex waits on the hook before offering its computer prompt. `/here` or `nudgedeck here` releases pending requests back to Codex without a decision. Codex's native questions cannot be answered through this hook; ask the agent to use the NudgeDeck MCP `ask` tool instead.
+No MCP connection lets you start a turn in a tool or type into its session: a tool hears from you only through what it asked or sent.
 
-A native hook waits up to one hour. If it gets no answer, times out, or loses the service, NudgeDeck returns no decision; the tool's normal approval flow and policies apply. MCP questions have a separate, durable lifecycle. Native permission cards can include command arguments; keep secrets out of those arguments if you use the hooks.
+### Claude Code
 
-| Tool | NudgeDeck MCP | Native prompts in NudgeDeck | What the upstream interface exposes |
-| --- | --- | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/hooks#permissionrequest) | Yes | Multiple-choice questions and permissions | `PermissionRequest` can supply question answers or a permission decision. |
-| [Codex](https://developers.openai.com/codex/hooks#permissionrequest) | Yes | Supported approvals in away mode; not native questions | `PermissionRequest` can allow, deny, or leave the request to Codex. |
-| [Cursor](https://cursor.com/docs/agent/hooks) | Yes | Not connected | Pre-execution hooks can intervene in shell and MCP calls. They do not provide a NudgeDeck channel for native questions. |
-| [Gemini CLI](https://geminicli.com/docs/hooks/reference/) | Yes | Not connected | `BeforeTool` can intervene before tool execution. NudgeDeck does not answer Gemini CLI's own prompts. |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference) | Yes | Not connected | `permissionRequest` can approve or deny an existing permission request. NudgeDeck does not implement that hook or answer Copilot's own questions. |
-| [OpenCode](https://opencode.ai/docs/server/) | Yes | Not connected | Its server API exposes permission replies. NudgeDeck does not connect to that API. |
+Its permission requests reach Telegram only when Claude Code asks you; in auto mode it rarely does. Its normal prompt stays usable. If you answer on the computer, NudgeDeck closes the Telegram card when it learns the prompt ended; for a long-running command approved on the computer, that can be as late as the command's end. **Always allow** appears only for allow rules Claude Code suggests saving, and asks a second tap. NudgeDeck does not change permission modes.
 
-An MCP connection can answer a question the tool chooses to ask, but it does not remotely start a turn in the tool.
+### Codex
+
+In a new Codex session, open `/hooks` to review and trust the NudgeDeck hook. NudgeDeck starts in **here** mode: approvals appear only on the computer. Send `/away` in Telegram, or run `nudgedeck away`, to receive supported approvals in Telegram. Codex waits on the hook before offering its computer prompt; `/here` or `nudgedeck here` hands pending requests back without a decision. Codex's own questions cannot be answered through a hook: ask the agent to use the `ask` tool instead.
+
+A hook waits up to one hour. With no answer, a timeout or a stopped service, NudgeDeck returns no decision and the tool's normal approval flow applies. Permission cards can include command arguments, so keep secrets out of them.
 
 ## On the phone
 
 - A question arrives as pictures with its buttons under each part. Tap to pick, write your own answer, then review what will be sent.
 - A choice marked as dangerous asks you once more.
-- Reply to a question to say something about it, with or without files. A tool that is waiting gets it at once, otherwise when it next collects, and can write back under the question.
+- Reply to a question to say something about it, with or without files. A tool that is waiting gets it at once, otherwise when it next collects.
 - A replaced or closed question can no longer be answered.
-
-## Optional: Infinitary
-
-On Linux and macOS, setup offers this connection only if it finds `infinitary-axi` on your `PATH`. In Infinitary, turn on **Infinitary command** under **Settings → Integrations**. Start or restart NudgeDeck from your own terminal or with your login service, never from an Infinitary task. NudgeDeck does not read Infinitary’s private data or work around its owner-command refusal. The Windows version of Infinitary does not provide this launcher.
-
-This switch gives programs you start the same authority as your Infinitary window. The optional bridge sends front cards, replies and files through Telegram. Leave it off if you do not want that content in a bot chat. The bridge is bound to the Telegram owner who enabled it. After replacing the bot or moving its owner, run setup again before using the bridge. If Infinitary is closed, declines a request or turns the switch off, NudgeDeck shows its explanation; MCP continues to work.
-
-- Review and send a card’s own buttons from Telegram. If its offer changes, buttons on the earlier message stop working. An answer on the computer closes it in Telegram. Buttons that open a window or depend on card scripts or hidden inputs need Infinitary’s window. Finish notes there, including any words or files you want to send with Done.
-- Reply to a card message to write to its thread. A plain message or file goes to the first mate. NudgeDeck adds and shows a note asking for finished files to be attached to a card. The first mate’s written answer replies to the Telegram message, even after a restart.
-- Send `/tasks` for the board, or `/tasks ROUTE-7` with your own task key to open one task. Select a task and choose **Steer**, **Stop** or **Continue**. For **Steer**, add words or files in the instruction field first.
-- A card attachment is downloaded in pieces and checked against its SHA-256 before NudgeDeck sends it as a Telegram document. To Infinitary, pictures are inline up to 5 MB each and 25 MB together; other inline files have a separate 25 MB budget. Files that do not fit inline travel by local reference, up to 1 GB each, subject to your Telegram bot’s receive limit.
-
-`nudgedeck check-infinitary` is a read-only check for your own terminal. It checks command reachability, lists front cards, draws one, and verifies one card file if present. It does not configure NudgeDeck, answer a card, change a task, or contact Telegram. It prints a JSON report with no card text, file names, or digests and removes its temporary drawing and file copy. For a full result, have a front card with an attachment available when you run it.
-
-The bridge uses the published [owner command](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/axi-commands.md#infinitary-from-your-terminal) and [contract](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/contract.json). A write that Infinitary did not confirm is never resent automatically. Check Infinitary before repeating it yourself.
 
 ## Files
 
-Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files.
+Files go as documents: unchanged, under their own names. Telegram lets a bot **send files up to 50 MB** and **receive files up to 20 MB**. A larger file is not sent; you are told its size and where it is. Files you send are saved in NudgeDeck's folder. NudgeDeck never opens, runs or installs a file.
 
-### Optional local Telegram Bot API server
+### Large files
 
-The default is Telegram’s cloud Bot API. For larger files, install Telegram’s official
-[`telegram-bot-api`](https://github.com/tdlib/telegram-bot-api#installation) executable on your `PATH`.
-In [Telegram’s API development tools](https://my.telegram.org), create an application to get its
-`api_id` and `api_hash`. These are separate from the BotFather token. `nudgedeck setup` or
-`nudgedeck local-api` asks for them without echoing them and stores them in a private file.
-If needed, set `localApiBinary` in `config.json` to the executable’s absolute path.
+For larger files you can run Telegram's own [Bot API server](https://github.com/tdlib/telegram-bot-api#installation) beside NudgeDeck: build or install `telegram-bot-api` on your `PATH`, and create an application at [my.telegram.org](https://my.telegram.org) for its `api_id` and `api_hash`. Then stop NudgeDeck, run `nudgedeck local-api` (or `nudgedeck setup`), and start it again. It sends files up to 2,000 MB and removes the receiving limit.
 
-Stop NudgeDeck before changing the option, then start it again. NudgeDeck starts and stops the
-server, binds it only to `127.0.0.1`, and uses a private working folder. Do not expose the port
-or use this option on a computer shared with people you do not trust. Telegram still handles
-messages and files; this does not add end-to-end encryption.
+NudgeDeck starts and stops the server, binds it to `127.0.0.1` only, and stores the two values in a private file. Do not use this on a computer shared with people you do not trust. It does not add end-to-end encryption.
 
-- **Cloud to local:** NudgeDeck checks that the local listener starts before logging the bot out
-  of Telegram’s cloud. If it cannot start before the move, NudgeDeck explains why and uses the
-  cloud limits. Wait for any incoming messages you need before switching; Telegram does not
-  guarantee delivery of pending updates across a Bot API move.
-- **Local to cloud:** turn the option off with `nudgedeck local-api` and restart. Keep the executable
-  and credentials until NudgeDeck logs the bot out locally. Telegram can refuse cloud requests for
-  ten minutes after the cloud logout; queued work waits through a Telegram rate limit. If the
-  local server cannot start after a move, restore it first. NudgeDeck will not poll both endpoints.
-  Move back to the cloud before replacing the bot token or disconnecting.
-- **Transfers:** local mode sends documents up to 2,000 MB and removes the cloud download limit.
-  NudgeDeck streams files without loading them into memory and records their size and SHA-256 hash
-  while staging or receiving them, and checks advertised incoming sizes. The file stays under its document name. Oversized outgoing
-  files stay at their original path; oversized incoming cloud files stay in the chat.
-- **Disk space:** NudgeDeck removes temporary transfer files after use and keeps completed
-  downloads handed to tools. While it runs, the official server can keep another copy. NudgeDeck
-  clears that cache when the server stops and keeps its database. Plan enough space for both copies.
+- **Moving to it:** NudgeDeck checks the local server starts before logging the bot out of Telegram's cloud; if it cannot, it says why and stays on the cloud. Telegram does not guarantee delivery of messages still waiting across the move.
+- **Moving back:** run `nudgedeck local-api`, say no, and start NudgeDeck once, keeping the executable and values until the bot is logged out locally. Telegram can refuse the cloud for ten minutes. Move back before replacing the token, disconnecting or uninstalling.
+- **Disk space:** the server keeps its own copy of files while it runs, so allow room for two.
 
-Migration in both directions was verified against real Telegram. Large file transfers were
-verified with a loopback Bot API stand-in, not against real Telegram.
+Moving a bot both ways was checked against real Telegram. A file larger than the cloud limits has only been sent to a stand-in.
+
+## Update
+
+```sh
+nudgedeck update
+```
+
+It installs the newest version from npm, updates the Claude Code plugin and restarts the service. If you already have the newest version, it says so and changes nothing.
+
+## Uninstall
+
+```sh
+nudgedeck uninstall
+```
+
+After you confirm, it removes the start-at-login entry, the Claude Code plugin and Codex hook, any `nudgedeck` MCP server added to those two, the token, settings, saved state, **the files you sent from your phone** (copy out what you want to keep first) and the command itself. It cannot remove entries you added to other tools, or delete your bot: do that in @BotFather. Claude Code keeps its own logs and conversation history.
 
 ## Commands
 
@@ -141,23 +158,69 @@ verified with a loopback Bot API stand-in, not against real Telegram.
 | --- | --- |
 | `nudgedeck setup` | set up the bot, the look and your tools |
 | `nudgedeck start` | run the service |
-| `nudgedeck away` or `here` | choose where Codex asks for approvals |
 | `nudgedeck status` | what is set up and running |
+| `nudgedeck away` or `here` | choose where Codex asks for approvals |
 | `nudgedeck connect [name]` | how to connect your tools; with a name, by address |
 | `nudgedeck theme light` or `dark` | how questions are drawn |
 | `nudgedeck autostart on` or `off` | start at login |
-| `nudgedeck local-api` | choose the local Bot API mode while the service is stopped |
+| `nudgedeck local-api` | use the local Bot API server or not, while the service is stopped |
 | `nudgedeck replace-token` | use a new bot token |
 | `nudgedeck move-owner` | move the bot to another Telegram account |
 | `nudgedeck disconnect` | forget the bot and its owner |
-| `nudgedeck update` | install the newest published version; refused until there is one |
+| `nudgedeck update` | install the newest version |
+| `nudgedeck uninstall` | remove NudgeDeck and everything it saved |
 
 ## Privacy and safety
 
-- The token, keys and state are kept in one folder only your user account can read: `~/.config/nudgedeck` on Linux, `~/Library/Application Support/nudgedeck` on macOS. `NUDGEDECK_HOME` moves it.
-- The local address listens on your computer only and needs the key of a tool. Web pages in a browser are refused. NudgeDeck's own commands use a socket in its private folder instead.
+- **What leaves your computer:** the messages, questions and files your tools send go to Telegram, and your answers come back from it. NudgeDeck has no server of its own and collects nothing. npm and, if you accept the download, Google's browser download see an ordinary download.
+- The token, keys and state are kept in one folder only your user account can read: `~/.config/nudgedeck` on Linux, `~/Library/Application Support/nudgedeck` on macOS. `NUDGEDECK_HOME` moves it. Programs running under your own account can read it.
+- The local address listens on your computer only and needs the key of a tool. Web pages in a browser are refused.
 - What a tool puts in a question is drawn with scripts off and no access to the network or your files.
+- Only you are answered. Messages, button presses and files from anyone else are dropped before they are processed.
 - The port, `47821` unless you change it, is in `config.json` in that folder.
+
+## Windows
+
+NudgeDeck does not run on Windows: its commands talk to the service over a Unix socket, and it has no Windows start-up entry. Running it inside WSL with a tool that also runs there is ordinary Linux, but has not been tried.
+
+## Optional: Infinitary
+
+If you also use [Infinitary](https://github.com/infinitary-labs/infinitary-apps), setup offers this connection on Linux and macOS when it finds `infinitary-axi` on your `PATH`; otherwise you never see it. In Infinitary, turn on **Infinitary command** under **Settings → Integrations**. Start or restart NudgeDeck from your own terminal or with your login service, never from an Infinitary task. NudgeDeck does not read Infinitary’s private data or work around its refusal of that command to its own agents. The Windows version of Infinitary does not provide the command.
+
+This switch gives programs you start the same authority as your Infinitary window. The bridge sends front cards, replies and files through Telegram; leave it off if you do not want that content in a bot chat. It is bound to the Telegram owner who enabled it: after replacing the bot or moving its owner, run setup again. If Infinitary is closed, declines a request or the switch is off, NudgeDeck shows its explanation, and MCP keeps working.
+
+- Review and send a card’s own buttons from Telegram. An answer on the computer closes it in Telegram. Buttons that open a window or depend on card scripts or hidden inputs need Infinitary’s window.
+- Reply to a card message to write to its thread. A plain message or file goes to the first mate, with a note asking for finished files to be attached to a card.
+- `/tasks` shows the board; select a task to **Steer**, **Stop** or **Continue** it.
+- Pictures go to Infinitary inline up to 5 MB each and 25 MB together, other files up to 25 MB together, larger ones by local reference up to 1 GB each, within your bot's receive limit. A card attachment is checked against its SHA-256 before it is sent to you.
+
+`nudgedeck check-infinitary` is a read-only check for your own terminal: it reaches the command, lists front cards, draws one and verifies one attachment. It changes nothing, contacts nothing in Telegram, and prints no card text or file names. The bridge uses the published [owner command](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/axi-commands.md#infinitary-from-your-terminal) and [contract](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/contract.json).
+
+## Writing another bridge
+
+A bridge shows another tool's questions in your chat and carries your answers back. [docs/bridges.md](docs/bridges.md) explains the interface.
+
+## Checksums
+
+Every [release](https://github.com/farazyb/nudgedeck/releases) carries the package and a `SHA256SUMS` file. To check a download before installing it:
+
+```sh
+sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
+npm install -g ./nudgedeck-0.1.0.tgz
+```
+
+npm checks the integrity of what it downloads from its registry by itself.
+
+## Not yet tried
+
+Version 0.1.0 has automated tests on Linux and macOS, and a smaller set of checks on a real phone. These have **not** been tried for real:
+
+- Codex with a signed-in account and real Telegram.
+- With a signed-in Claude Code: its questions, refusing a request, **Always allow**, the installed plugin and auto mode.
+- A file over 50 MB through real Telegram.
+- A dangerous choice, a written answer and moving the owner on a phone.
+- The Infinitary bridge's answers, thread replies and file transfers against a real Infinitary.
+- A restart of a real Mac.
 
 ## Known limit
 
@@ -170,7 +233,7 @@ npm install
 npm run check
 ```
 
-See [AGENTS.md](AGENTS.md).
+See [AGENTS.md](AGENTS.md) and [docs/releasing.md](docs/releasing.md).
 
 ## License
 

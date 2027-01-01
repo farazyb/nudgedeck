@@ -84,22 +84,3 @@ test('a token typed in a terminal is not echoed, and the up arrow does not bring
   prompt.close();
   assert.ok(!screen.includes(TOKEN.split(':')[1]), screen);
 });
-
-test('update refuses on an unpublished build and runs no installer', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'nudgedeck-update-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // Stands where npm would be found, so that a missing guard installs nothing.
-  const ran = join(dir, 'ran');
-  writeFileSync(join(dir, 'npm'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
-  const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', 'update'], {
-    env: { ...process.env, NUDGEDECK_HOME: dir, PATH: `${dir}:/usr/bin:/bin` },
-  });
-  let screen = '';
-  child.stdout.on('data', (chunk) => (screen += chunk));
-  child.stderr.on('data', (chunk) => (screen += chunk));
-  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
-
-  assert.equal(code, 1, screen);
-  assert.match(screen, /not published to npm yet/);
-  assert.equal(existsSync(ran), false);
-});

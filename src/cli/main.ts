@@ -1,8 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { disconnect } from '../core/account.ts';
 import { Home } from '../core/config.ts';
 import { owner } from '../core/owner.ts';
@@ -13,9 +10,10 @@ import { runNativeHook, setCodexMode } from '../hooks/client.ts';
 import { findTool, installClaude, installCodex } from '../hooks/setup.ts';
 import { offerInfinitary } from '../infinitary/setup.ts';
 import { runStdio } from '../mcp/stdio.ts';
-import { installAutostart, removeAutostart } from './autostart.ts';
+import { autostarts, removeAutostart } from './autostart.ts';
+import { afterUpdate, comesUp, launchAtLogin, uninstall, update, WHY_NOT_STARTED } from './install.ts';
 import { Prompt } from './prompt.ts';
-import { PUBLISHED, serviceStatus, startService, VERSION } from './service.ts';
+import { serviceStatus, startService, VERSION } from './service.ts';
 import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
 
 const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, through your own Telegram bot.
@@ -32,11 +30,9 @@ const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, thro
   nudgedeck replace-token  use a new bot token
   nudgedeck move-owner     move the bot to another Telegram account
   nudgedeck disconnect     forget the bot and its owner
-  nudgedeck update         install the newest version`;
-
-function launchAtLogin(): void {
-  installAutostart({ node: process.execPath, main: realpathSync(fileURLToPath(import.meta.url)), home: process.env.NUDGEDECK_HOME });
-}
+  nudgedeck update         install the newest version
+  nudgedeck uninstall      remove NudgeDeck and everything it saved
+  nudgedeck --version`;
 
 async function setup(prompt: Prompt, home: Home): Promise<void> {
   prompt.say(`NudgeDeck ${VERSION}\n`);
@@ -78,12 +74,15 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   await offerInfinitary(prompt, home);
   if (await prompt.yes('Start NudgeDeck automatically when you log in?', true)) {
     try {
-      launchAtLogin();
-      prompt.say('NudgeDeck is running and starts at login.');
+      launchAtLogin(home);
+      prompt.say((await comesUp(home)) ? 'NudgeDeck is running and starts at login.' : `NudgeDeck is set to start at login, but is not running. ${WHY_NOT_STARTED}`);
       return;
     } catch (error) {
       prompt.say(`That did not work: ${errorText(error).split('\n')[0]}`);
     }
+  } else if (autostarts(home.dir)) {
+    removeAutostart();
+    prompt.say('NudgeDeck no longer starts at login.');
   }
   prompt.say(`Run "nudgedeck start" when you want questions on your phone.`);
 }
@@ -125,21 +124,21 @@ async function main(args: string[]): Promise<void> {
     return void process.stdout.write(`New cards are drawn ${argument}.\n`);
   }
   if (command === 'autostart') {
-    if (argument === 'on') launchAtLogin();
+    if (argument === 'on') launchAtLogin(home);
     else if (argument === 'off') removeAutostart();
     else throw new Error('Say "nudgedeck autostart on" or "nudgedeck autostart off".');
     return void process.stdout.write(`NudgeDeck ${argument === 'on' ? 'starts' : 'no longer starts'} at login.\n`);
   }
-  if (command === 'update') {
-    if (!PUBLISHED) throw new Error('This build is not published to npm yet. Update it from the repository you installed it from.');
-    execFileSync('npm', ['install', '-g', 'nudgedeck@latest'], { stdio: 'inherit' });
-    return void process.stdout.write('Updated. Restart NudgeDeck, or log in again, to run the new version.\n');
-  }
+  const say = (text: string): void => void process.stdout.write(`${text}\n`);
+  if (command === 'update') return update(VERSION, say);
+  // Run by "update" with the new version's files.
+  if (command === 'after-update') return afterUpdate(home, VERSION, say);
 
   const prompt = new Prompt();
   try {
     if (command === 'local-api') return await chooseLocalApi(prompt, home);
     if (command === 'setup') return await setup(prompt, home);
+    if (command === 'uninstall') return await uninstall(prompt, home);
     if (command === 'status') {
       const running = await serviceStatus(home);
       const bot = await currentBot(home);

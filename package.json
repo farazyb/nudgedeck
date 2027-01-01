@@ -1,15 +1,29 @@
 {
   "name": "nudgedeck",
   "version": "0.1.0",
-  "private": true,
   "description": "Answer your AI agents from Telegram: one service with an MCP server, on your own computer and your own bot.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/farazyb/nudgedeck.git"
+  },
+  "homepage": "https://github.com/farazyb/nudgedeck#readme",
+  "bugs": "https://github.com/farazyb/nudgedeck/issues",
+  "keywords": [
+    "telegram",
+    "mcp",
+    "claude-code",
+    "codex",
+    "agents",
+    "notifications"
+  ],
   "type": "module",
   "bin": {
-    "nudgedeck": "dist/cli/main.js"
+    "nudgedeck": "dist/cli/bin.js"
   },
   "files": [
     "dist",
+    "docs",
     "plugins",
     "README.md",
     "LICENSE"
@@ -36,6 +50,7 @@
     "marked": "^18.4.4",
     "parse5": "^8.1.1",
     "puppeteer-core": "^26.3.0",
+    "yauzl": "^3.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
