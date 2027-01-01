@@ -20,6 +20,7 @@ import { basename, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { FakeTelegram, OWNER, TOKEN } from '../fake-telegram.ts';
+import { standInModel } from './stand-in-model.ts';
 
 assert.equal(process.env.NUDGEDECK_JOURNEY, '1', 'This installs and removes NudgeDeck. Run it only on a computer you will throw away.');
 
@@ -102,6 +103,34 @@ async function agentSends(fake: FakeTelegram, words: string): Promise<Client> {
 
 const pluginList = (): string => run('claude', ['plugin', 'list']);
 
+/** The real Claude Code, with the plugin setup installed and no account, sends a text and a file. */
+async function claudeCodeSends(fake: FakeTelegram): Promise<void> {
+  const words = 'Hello from Claude Code';
+  const bytes = randomBytes(50_000);
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 'report.pdf'), bytes);
+  const model = await standInModel([
+    { tool: '__tell', input: { project: 'journey', message: words } },
+    { tool: '__send_file', input: { project: 'journey', paths: ['report.pdf'] } },
+  ]);
+  const child = spawn('claude', ['-p', 'Send me a hello and report.pdf', '--allowedTools', 'mcp__plugin_nudgedeck_nudgedeck__tell,mcp__plugin_nudgedeck_nudgedeck__send_file'], {
+    cwd: project,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ANTHROPIC_BASE_URL: model.url, ANTHROPIC_AUTH_TOKEN: 'stand-in', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false' },
+    timeout: 120_000,
+  });
+  let screen = '';
+  child.stdout.on('data', (chunk) => (screen += chunk));
+  child.stderr.on('data', (chunk) => (screen += chunk));
+  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+  model.server.closeAllConnections();
+  model.server.close();
+  assert.equal(code, 0, screen);
+  await fake.until(() => fake.texts().some((text) => text.includes(words)), 'the text from Claude Code', 60_000);
+  await fake.until(() => fake.sent('sendDocument').some((call) => call.files.document.name === 'report.pdf' && call.files.document.bytes.equals(bytes)), 'the file from Claude Code', 60_000);
+  step('Claude Code, through the installed plugin, sent a text and a file to the chat');
+}
+
 async function fresh(fake: FakeTelegram): Promise<void> {
   assert.ok(!existsSync(dir), `${dir} is already there; this is not a clean computer.`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -125,6 +154,10 @@ async function fresh(fake: FakeTelegram): Promise<void> {
   assert.match(readFileSync(codexHooks, 'utf8'), / hook codex"/);
   assert.match(run('nudgedeck', ['status']), /Service: running[\s\S]*Owner: Sam/);
   step('setup paired the owner, connected Claude Code and Codex, and left the service running');
+
+  await claudeCodeSends(fake);
+  fake.calls.length = 0;
+  fake.chat.clear();
 
   const client = await agentSends(fake, 'Hello from a clean install');
   const asked = await client.callTool({ name: 'ask', arguments: { project: 'journey', title: 'Ship it?', options: ['Yes', 'No'], wait_seconds: 0 } }, { timeout: 60_000 });
