@@ -1,6 +1,8 @@
 /* Intent: a person with their own new bot gets a question from an MCP tool and answers it from the phone. */
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import type { OwnerEvent } from '../src/core/extension.ts';
+import { OWNER } from './fake-telegram.ts';
 import { world } from './helpers.ts';
 
 test('a question asked over MCP is answered from Telegram and collected', async () => {
@@ -35,4 +37,23 @@ test('a question asked over MCP is answered from Telegram and collected', async 
   const note = () => JSON.stringify([...it.fake.chat.values()].find((m) => m.params.rich_message)!.params);
   await it.fake.until(() => note().includes(' at ') && note().includes('claude-code at'), 'the note under the card');
   assert.match(note(), /Answered from Telegram at \d\d:\d\d\. Sent back to claude-code at \d\d:\d\d\./);
+});
+
+// AGENTS.md: anything specific to one tool stays behind the extension interface.
+test('a button that only works on the computer names the tool that asked, and answers nothing', async (t) => {
+  const events: OwnerEvent[] = [];
+  const it = await world({ extensions: [{ name: 'night-desk', async start(host) {
+    host.listen(async (event) => { events.push(event); });
+    host.command('shift', 'Show the shift change', async () => {
+      host.ask({ origin: { tool: 'Night desk', project: 'Harbour' }, title: 'The shift change is ready', actions: [{ id: 'open', label: 'Open the plan', requiresDesktop: true }] });
+    });
+  } }] });
+  t.after(() => it.close());
+  it.fake.send(OWNER, { text: '/shift' });
+  await it.fake.until(() => it.fake.buttons().length, 'the shift card');
+  it.fake.tap('Open the plan');
+  await it.fake.until(() => it.fake.sent('answerCallbackQuery').length, 'the notice');
+  assert.equal(it.fake.sent('answerCallbackQuery')[0].params.text, 'Use this button in Night desk’s window. Nothing was sent.');
+  assert.deepEqual(events, []);
+  assert.equal(it.fake.buttons().length, 1);
 });

@@ -99,6 +99,9 @@ export const CLOUD_SEND_LIMIT = 50 * MB;
 export const CLOUD_RECEIVE_LIMIT = 20 * MB;
 export const LOCAL_SEND_LIMIT = 2000 * MB;
 
+/** A queued upload lost its local authorization before a request began. */
+export class UploadWithdrawn extends Error {}
+
 export class Telegram {
   private readonly token: string;
   private readonly base: string;
@@ -124,7 +127,7 @@ export class Telegram {
     return this.localDirectory ? pathToFileURL(file.path).href : undefined;
   }
 
-  async call<T>(method: string, params: Record<string, unknown> = {}, uploads: Record<string, Upload> = {}, signal?: AbortSignal): Promise<T> {
+  async call<T>(method: string, params: Record<string, unknown> = {}, uploads: Record<string, Upload> = {}, signal?: AbortSignal, allowed?: () => boolean): Promise<T> {
     const url = `${this.base}/bot${this.token}/${method}`;
     let body: FormData | string;
     const headers: Record<string, string> = {};
@@ -142,6 +145,7 @@ export class Telegram {
         body.set(key, blob, upload.name);
       }
     }
+    if (allowed && !allowed()) throw new UploadWithdrawn();
     const answer = await this.fetch(url, { method: 'POST', headers, body, signal });
     let json: { ok: boolean; result?: T; description?: string; error_code?: number; parameters?: { retry_after?: number } };
     try {

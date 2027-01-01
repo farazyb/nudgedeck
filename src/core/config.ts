@@ -18,6 +18,11 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = { port: 47821, theme: 'light', apiBase: 'https://api.telegram.org' };
 
+export function readConfig(dir: string): Config {
+  const text = readIfPresent(join(dir, 'config.json'));
+  return { ...DEFAULT_CONFIG, ...(text ? (JSON.parse(text) as Partial<Config>) : {}) };
+}
+
 /** The name a tool connects under. It is what the chat shows and what decides which questions it may read. */
 export const TOOL_NAME = /^[A-Za-z0-9][\w.-]{0,39}$/;
 
@@ -52,8 +57,7 @@ export class Home {
   }
 
   config(): Config {
-    const text = readIfPresent(join(this.dir, 'config.json'));
-    return { ...DEFAULT_CONFIG, ...(text ? (JSON.parse(text) as Partial<Config>) : {}) };
+    return readConfig(this.dir);
   }
 
   saveConfig(changes: Partial<Config>): Config {

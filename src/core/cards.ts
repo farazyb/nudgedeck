@@ -39,14 +39,14 @@ export function reviseCard(ctx: Context, id: number, spec: CardSpec): CardView {
   });
 }
 
-export function closeCard(ctx: Context, id: number, note: string): void {
+export function closeCard(ctx: Context, id: number, note: string, neutral = false): void {
   ctx.store.tx(() => {
     const card = loadCard(ctx, id);
-    if (!card || card.status !== 'open') return;
+    if (!card || card.status === 'answered') return;
     ctx.store.run("UPDATE cards SET status='closed', closed_note=? WHERE id=?", note, id);
     dropReview(ctx, card);
     enqueue(ctx, 'refresh', { id }, { once: true });
-    enqueue(ctx, 'note', { id, text: note });
+    if (!neutral) enqueue(ctx, 'note', { id, text: note });
     changed(ctx, id);
   });
 }
@@ -144,7 +144,7 @@ function receipt(card: LoadedCard, answer: Answer): Receipt {
     return words ? [`${i + 1}. ${words}${field.defaulted ? ' (default)' : ''}`] : [];
   });
   const action = actionsOf(card.data).find((a) => a.id === answer.action);
-  const head = `Sent at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
+  const head = `${card.data.externalAnswer ? 'Submitted' : 'Sent'} at ${clock(answer.at)}${action && action.id !== 'send' ? `: ${action.label}` : ''}`;
   const source = label(card.data);
   return { id: card.id, version: card.version, source, text: [head, `${source}: ${card.data.title}`, ...lines].join('\n') };
 }

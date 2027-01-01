@@ -70,7 +70,7 @@ async function listenIfAlone(home: Home): Promise<{ store: Store; stop(): Promis
   let core: Core | undefined;
   try {
     api = await botApi(home, (message) => process.stderr.write(`${message}\n`));
-    const running = new Core({ home, connect: api.connect, renderer: new BrowserRenderer(home), pollSeconds: 5 });
+    const running = new Core({ home, connect: api.connect, renderer: new BrowserRenderer(home), pollSeconds: 5, pairingOnly: true });
     core = running;
     await running.start();
     const activeApi = api;
@@ -114,7 +114,7 @@ export async function pair(prompt: Prompt, home: Home, bot: Bot): Promise<boolea
       if (!(await prompt.yes('Show a new code?', true))) return false;
     }
     // Lets the welcome message leave before this command stops listening.
-    for (let i = 0; own && i < 20 && own.store.get("SELECT 1 FROM jobs WHERE status<>'failed' AND kind IN ('text','commands')"); i++) await sleep(250);
+    for (let i = 0; own && i < 20 && own.store.get("SELECT 1 FROM jobs WHERE status<>'failed' AND json_extract(payload,'$.pairing')=1"); i++) await sleep(250);
     prompt.say(`Done. ${bot.username ? `@${bot.username}` : 'Your bot'} now answers only ${owner(store)!.name}.`);
     return true;
   } finally {

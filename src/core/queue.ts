@@ -10,7 +10,11 @@ export type Lane = 'chat' | 'downloads';
 /** Writes work down before it is done, so a restart finds it. Call inside the transaction that caused it. */
 export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean; ahead?: boolean } = {}): number {
   const lane = options.lane ?? 'chat';
-  const body = JSON.stringify(payload);
+  const shape = payload as { id?: number; card?: { id: number }; ownerSource?: string };
+  const cardId = shape.card?.id ?? (['card', 'note', 'prompt', 'review', 'sent'].includes(kind) ? shape.id : undefined);
+  const source = cardId === undefined ? undefined : ctx.store.get<{ source: string }>('SELECT source FROM cards WHERE id=?', cardId)?.source;
+  const grant = source === undefined ? undefined : ctx.store.meta(`owner-extension:${source}`);
+  const body = JSON.stringify(grant === undefined || shape.ownerSource ? payload : { ...payload, ownerSource: source, ownerSession: Number(grant) });
   // Edits draw the current state when they run, so one waiting edit covers any number of changes.
   if (options.once) {
     const waiting = ctx.store.get<{ id: number }>("SELECT id FROM jobs WHERE kind=? AND payload=? AND status='pending'", kind, body);
@@ -57,7 +61,7 @@ export type Failed = (kind: string, payload: never, reason: string) => void;
  * Runs one lane in order. A job that was being sent when the process stopped runs again:
  * Telegram offers no way to ask whether it arrived, so that one message can appear twice.
  */
-export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () => boolean, failed: Failed): { stop(): Promise<void> } {
+export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () => boolean, failed: Failed, pairingOnly = false): { stop(): Promise<void> } {
   ctx.store.run("UPDATE jobs SET status='pending' WHERE lane=? AND status='sending'", lane);
   // Cancelled while being sent by a run that never settled: it is not tried again.
   ctx.store.run("UPDATE jobs SET status='failed' WHERE lane=? AND status='cancelled'", lane);
@@ -93,7 +97,9 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
     ctx.store.tx(() => {
       // Without a bot and an owner there is nowhere to send; the work waits.
       if (!ready()) return { wait: 1000 };
-      const job = ctx.store.get<Job>("SELECT * FROM jobs WHERE lane=? AND status='pending' ORDER BY ahead DESC, id LIMIT 1", lane);
+      // Pairing sends its welcome without consuming another service's pending work.
+      const allowed = pairingOnly ? "AND json_extract(payload,'$.pairing')=1" : '';
+      const job = ctx.store.get<Job>(`SELECT * FROM jobs WHERE lane=? AND status='pending' ${allowed} ORDER BY ahead DESC, id LIMIT 1`, lane);
       if (!job) return {};
       if (job.not_before > ctx.now()) return { wait: job.not_before - ctx.now() };
       ctx.store.run("UPDATE jobs SET status='sending' WHERE id=?", job.id);
@@ -102,6 +108,11 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
     });
 
   const run = async (job: Job, begun: number, telegram: Telegram): Promise<void> => {
+    const payload = JSON.parse(job.payload) as { ownerSession?: number };
+    if (payload.ownerSession !== undefined && payload.ownerSession !== begun) {
+      finish(job.id);
+      return;
+    }
     const current = (): boolean => generation(ctx.store) === begun;
     const work: Work = {
       id: job.id,
@@ -116,7 +127,7 @@ export function runLane(ctx: Context, lane: Lane, handlers: Handlers, ready: () 
     try {
       const handler = handlers[job.kind];
       if (!handler) throw new Error(`no handler for ${job.kind}`);
-      await handler(JSON.parse(job.payload) as never, work);
+      if (current()) await handler(payload as never, work);
       ctx.store.tx(() => (current() ? finish(job.id) : putBack(job.id)));
     } catch (error) {
       const retry = retryable(error);

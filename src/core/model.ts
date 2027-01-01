@@ -23,6 +23,8 @@ export interface Question {
   required?: boolean;
   /** Used when the owner leaves an optional question alone: option values, or the prefilled text of a text question. */
   default?: string[];
+  /** On this source, checkbox defaults are selected until the owner unticks them. */
+  keepDefaults?: boolean;
 }
 
 /** A button under the card. Pressing it sends every answer with it. */
@@ -30,6 +32,8 @@ export interface Action {
   id: string;
   label: string;
   danger?: boolean;
+  /** The source handles this opening in its own window, not in Telegram. */
+  requiresDesktop?: boolean;
   /** For choices such as "Not now", which a required question must not hold back. */
   skipsRequired?: boolean;
 }
@@ -49,6 +53,10 @@ export interface CardSpec {
   body?: string;
   questions?: Question[];
   actions?: Action[];
+  /** A source that supplies its own actions can explicitly omit a submit button. */
+  actionless?: boolean;
+  /** Confirmation depends on an external owner command, not on collecting a local answer. */
+  externalAnswer?: boolean;
   pictures?: Picture[];
 }
 
@@ -68,6 +76,8 @@ export interface FieldAnswer {
   files?: FileRef[];
   /** The owner left it alone and its default was sent. */
   defaulted?: boolean;
+  /** Distinguishes a multi-choice field the owner never touched from one they cleared. */
+  untouched?: boolean;
 }
 
 export interface Answer {
@@ -101,5 +111,6 @@ export const SEND_ACTION: Action = { id: 'send', label: 'Review and send' };
 
 export function actionsOf(spec: CardSpec): Action[] {
   if (spec.actions?.length) return spec.actions;
+  if (spec.actionless) return [];
   return spec.questions?.length ? [SEND_ACTION] : [];
 }

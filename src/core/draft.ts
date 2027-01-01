@@ -19,10 +19,13 @@ export const own = <T>(record: Record<string, T>, name: string): T | undefined =
 
 export const takesWriteIn = (q: Question): boolean => q.kind === 'text' || q.writeIn === true;
 
+export const shownPicks = (q: Question, draft: Draft): string[] => own(draft.picks, q.name) ??
+  (q.kind === 'many' && q.keepDefaults && !q.required ? q.default ?? [] : []);
+
 export function pick(q: Question, draft: Draft, option: number, order: number): Draft {
   const value = q.options?.[option]?.value;
   if (value === undefined) return draft;
-  const before = own(draft.picks, q.name) ?? [];
+  const before = shownPicks(q, draft);
   const selected = before.includes(value);
   const after = q.kind === 'many' ? (selected ? before.filter((v) => v !== value) : [...before, value]) : selected ? [] : [value];
   const written = { ...draft.written };
@@ -51,14 +54,15 @@ export function resolve(spec: CardSpec, draft: Draft, action: Action): Resolved 
   const missing: Question[] = [];
   let danger = action.danger === true;
   for (const q of spec.questions ?? []) {
-    const values = (own(draft.picks, q.name) ?? []).filter((v) => q.options?.some((o) => o.value === v));
+    const selected = own(draft.picks, q.name);
     const written = own(draft.written, q.name);
+    const values = (written && q.kind === 'many' ? shownPicks(q, draft) : selected ?? []).filter((v) => q.options?.some((o) => o.value === v));
     if (values.length || written) {
       fields[q.name] = { values, ...(written ? { text: written.text, files: written.files } : {}) };
-    } else if (!q.required && q.default?.length) {
+    } else if (!q.required && q.default?.length && !(q.kind === 'many' && selected)) {
       fields[q.name] = q.kind === 'text' ? { values: [], text: q.default.join('\n'), defaulted: true } : { values: q.default, defaulted: true };
     } else {
-      fields[q.name] = { values: [] };
+      fields[q.name] = { values: [], ...(q.kind === 'many' && selected === undefined ? { untouched: true } : {}) };
       if (q.required && !action.skipsRequired) missing.push(q);
     }
     if (q.options?.some((o) => o.danger && fields[q.name].values.includes(o.value))) danger = true;

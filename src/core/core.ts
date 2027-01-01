@@ -8,7 +8,10 @@ import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './
 import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
 import { createHash } from 'node:crypto';
-import { owner, disconnects } from './owner.ts';
+import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { privateDir } from './paths.ts';
+import { owner, disconnects, generation } from './owner.ts';
 import { enqueue, runLane } from './queue.ts';
 import { errorText, stderrLog, type Log } from './redact.ts';
 import { say } from './say.ts';
@@ -20,6 +23,8 @@ export interface CoreOptions {
   renderer: Renderer;
   connect?: Context['connect'];
   extensions?: Extension[];
+  /** The temporary bot listener may send pairing messages but must not consume service work. */
+  pairingOnly?: boolean;
   log?: Log;
   now?: () => number;
   /** How long one request for updates waits. */
@@ -32,7 +37,8 @@ export const NOT_SET_UP = 'NudgeDeck has no Telegram owner yet. Run "nudgedeck s
 const ALBUM_QUIET = 1500;
 
 interface Listener {
-  handler: (event: OwnerEvent) => Promise<void>;
+  handler: (event: OwnerEvent, eventId: number) => Promise<void>;
+  ownerSession?: number;
   messages: boolean;
 }
 
@@ -68,22 +74,54 @@ export class Core {
   }
 
   async start(): Promise<void> {
-    dropPictures(this.ctx);
-    dropUnheld(this.ctx);
-    dropPartialDownloads(this.ctx.home);
-    for (const extension of this.options.extensions ?? []) {
-      const running = await extension.start(this.host(extension.name));
+    const extensions = this.options.extensions ?? [];
+    if (!this.options.pairingOnly) {
+      const { store } = this.ctx;
+      store.tx(() => {
+        for (const { key } of store.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE 'owner-extension:%'")) {
+          const source = key.slice('owner-extension:'.length);
+          if (extensions.some((ext) => ext.name === source && ext.ownerSession === generation(store))) continue;
+          // Disabling a grant discards relay jobs, not the owner's received files. Runs can only claim jobs after this transaction.
+          store.run(`DELETE FROM replies WHERE pending=1 AND id IN (
+            SELECT json_extract(payload,'$.target.replyId') FROM jobs WHERE kind='download' AND json_extract(payload,'$.ownerSource')=?)`, source);
+          for (const { key } of store.all<{ key: string }>(`SELECT json_extract(payload,'$.pin.key') AS key
+            FROM jobs WHERE kind='files' AND json_extract(payload,'$.ownerSource')=? AND json_type(payload,'$.pin.key')='text'`, source)) {
+            store.setMeta(key, undefined);
+          }
+          store.run(`DELETE FROM jobs WHERE json_extract(payload,'$.ownerSource')=? OR (
+            kind IN ('card','prompt','review','sent','note') AND json_extract(payload,'$.id') IN (SELECT id FROM cards WHERE source=?))`, source, source);
+          store.run('DELETE FROM events WHERE source=?', source);
+          for (const { id } of store.all<{ id: number }>("SELECT id FROM cards WHERE source=? AND status='open'", source)) {
+            closeCard(this.ctx, id, 'This connection is no longer enabled.', true);
+          }
+          store.run("UPDATE cards SET closed_note=? WHERE source=? AND status='closed'", 'This connection is no longer enabled.', source);
+        }
+      });
+      dropPictures(this.ctx);
+      dropUnheld(this.ctx);
+      dropPartialDownloads(this.ctx.home);
+    }
+    for (const extension of extensions) {
+      if (extension.ownerSession !== undefined && generation(this.ctx.store) !== extension.ownerSession) continue;
+      if (extension.ownerSession !== undefined) this.ctx.store.setMeta(`owner-extension:${extension.name}`, String(extension.ownerSession));
+      const running = await extension.start(this.host(extension.name, extension.ownerSession));
       if (running) this.running.push(running);
     }
     const listeners = this.listeners();
     const ready = (): boolean => this.ready;
-    const failed = deliveryFailed(this.ctx);
+    const active = (source: string) => this.ctx.store.meta(`owner-extension:${source}`) === undefined ||
+      extensions.some((extension) => extension.name === source && extension.ownerSession === generation(this.ctx.store));
+    const failed = deliveryFailed(this.ctx, active);
     this.running.push(
-      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx), ...commandList(this.ctx, listeners) }, ready, failed),
-      runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed),
+      runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx, active), ...commandList(this.ctx, listeners) }, ready, failed, this.options.pairingOnly),
     );
-    this.flushAlbums(listeners, 0);
-    this.loops.push(this.poll(listeners), this.dispatch());
+    if (!this.options.pairingOnly) {
+      this.running.push(runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed));
+      if (this.commands.size || this.ctx.store.get("SELECT 1 FROM meta WHERE key LIKE 'owner-extension:%'")) enqueue(this.ctx, 'commands', {}, { once: true });
+      this.flushAlbums(listeners, 0);
+      this.loops.push(this.dispatch());
+    }
+    this.loops.push(this.resumePolling(listeners));
   }
 
   /** Ends every wait, ahead of `stop`, so callers can still be answered. */
@@ -102,9 +140,16 @@ export class Core {
   }
 
   /** Everything one source may do. It sees and touches only its own cards. */
-  host(source: string): Host {
+  host(source: string, ownerSession?: number): Host {
     const ctx = this.ctx;
+    const available = (): boolean => this.ready && (ownerSession === undefined || generation(ctx.store) === ownerSession);
+    const stateKey = (key: string) => `extension:${JSON.stringify([source, ownerSession ?? null])}:${key}`;
+    const filesPath = (): string => {
+      if (ownerSession === undefined || !/^[a-z][a-z0-9-]*$/.test(source)) throw new Error('This extension has no private file staging.');
+      return privateDir(join(realpathSync(ctx.home.dir), 'extension-files', source, String(ownerSession)));
+    };
     const own = (id: number) => {
+      if (ownerSession !== undefined && !available()) return undefined;
       const card = loadCard(ctx, id);
       return card?.source === source ? card : undefined;
     };
@@ -116,14 +161,20 @@ export class Core {
     const ref = (id: number | undefined) => (id === undefined ? undefined : { id, version: mine(id).version });
     // Checked again inside each transaction that queues: a disconnect may come from another process.
     const connected = (): void => {
-      if (!this.ready) throw new Error(NOT_SET_UP);
+      if (!available()) throw new Error(NOT_SET_UP);
     };
     const prepared = (spec: CardSpec): CardSpec => {
       connected();
-      return keepPictures(ctx, spec);
+      return keepPictures(ctx, ownerSession === undefined ? spec : { ...spec, externalAnswer: true }, ownerSession === undefined ? undefined : filesPath());
     };
     return {
       stopping: this.abort.signal,
+      available,
+      filesDirectory: filesPath,
+      fileSendLimit: () => ctx.connect().sendLimit,
+      state: (key) => ctx.store.meta(stateKey(key)),
+      save: (key, value) => ctx.store.setMeta(stateKey(key), value),
+      atomic: (work) => ctx.store.tx(work),
       ask: (spec, options) => {
         const kept = prepared(spec);
         const key = options?.key ?? (options?.once ? createHash('sha256').update(JSON.stringify(kept)).digest('hex') : undefined);
@@ -165,7 +216,7 @@ export class Core {
           connected();
           const card = ref(options?.card);
           const head = [label({ origin }), options?.title].filter(Boolean).join(' · ');
-          return say(ctx, text, { head, origin, card });
+          return say(ctx, text, { head, origin, card, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, replyTo: options?.replyTo, requireAnchor: options?.requireAnchor });
         }),
       sendFiles: async (origin, paths, options) => {
         // Read together, so no disconnect falls between finding the bot set up and counting.
@@ -173,11 +224,11 @@ export class Core {
           connected();
           return { since: disconnects(ctx.store), card: ref(options?.card) };
         });
-        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since });
+        return sendFiles(ctx, origin, paths, { caption: options?.caption, card, since, ownerSession, ownerSource: ownerSession === undefined ? undefined : source, extensionFiles: ownerSession === undefined ? undefined : filesPath(), key: options?.key && stateKey(`file:${options.key}`), admit: options?.admit });
       },
       delivery: (queued, milliseconds, signal) => this.delivery(queued, milliseconds, signal),
       listen: (handler, options) => {
-        this.listening.set(source, { handler, messages: options?.messages === true });
+        this.listening.set(source, { handler, messages: options?.messages === true, ownerSession });
         ctx.signal.emit('event');
       },
       command: (name, description, handler) => {
@@ -225,8 +276,9 @@ export class Core {
 
   private listeners(): Listeners {
     return {
-      messages: () => [...this.listening].filter(([, l]) => l.messages).map(([source]) => source),
+      messages: () => [...this.listening].filter(([, l]) => l.messages && (l.ownerSession === undefined || l.ownerSession === generation(this.ctx.store))).map(([source]) => source),
       hears: (source) => this.listening.has(source),
+      grant: (source) => this.listening.get(source)?.ownerSession,
       command: (name) => this.commands.get(name)?.handler,
       describe: () => [...this.commands].map(([name, c]) => ({ name, description: c.description })),
     };
@@ -243,6 +295,26 @@ export class Core {
       this.abort.signal.addEventListener('abort', done);
       if (this.abort.signal.aborted) done();
     });
+  }
+
+  private async resumePolling(listeners: Listeners): Promise<void> {
+    const { ctx } = this;
+    if (!this.options.pairingOnly) {
+      for (const { id } of ctx.store.all<{ id: number }>('SELECT id FROM pairing_updates ORDER BY id')) {
+        if (this.abort.signal.aborted) return;
+        const token = ctx.home.token();
+        if (!token) break;
+        const after = ctx.store.tx(() => {
+          const row = ctx.store.get<{ payload: string }>('SELECT payload FROM pairing_updates WHERE id=?', id);
+          if (!row) return;
+          const after = handleUpdate(ctx, listeners, JSON.parse(row.payload) as Update, () => this.flushAlbums(listeners, ALBUM_QUIET));
+          ctx.store.run('DELETE FROM pairing_updates WHERE id=?', id);
+          return after;
+        });
+        await after?.(ctx.connect(token)).catch((error) => ctx.log(errorText(error)));
+      }
+    }
+    await this.poll(listeners);
   }
 
   private async poll(listeners: Listeners): Promise<void> {
@@ -292,7 +364,7 @@ export class Core {
         // The token may have been replaced while this update was on its way; inside the transaction,
         // no new pairing can begin between this check and acting on it.
         if (botId(ctx.home.token() ?? '') !== bot) return;
-        after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET));
+        after = handleUpdate(ctx, listeners, update, () => this.flushAlbums(listeners, ALBUM_QUIET), this.options.pairingOnly);
         ctx.store.setMeta(offset, next);
       });
     } catch (error) {
@@ -348,7 +420,9 @@ export class Core {
           if (!row) break;
           try {
             // Held as it was when it happened: a later version of the card is not what was answered.
-            await listener.handler(JSON.parse(row.payload) as OwnerEvent);
+            if (listener.ownerSession === undefined || listener.ownerSession === generation(ctx.store)) {
+              await listener.handler(JSON.parse(row.payload) as OwnerEvent, row.id);
+            }
             ctx.store.run('DELETE FROM events WHERE id=?', row.id);
           } catch (error) {
             ctx.log(`${source} did not take an event, it will be offered again: ${errorText(error)}`);

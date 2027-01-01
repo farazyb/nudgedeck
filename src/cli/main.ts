@@ -11,6 +11,7 @@ import { errorText } from '../core/redact.ts';
 import { Store } from '../core/store.ts';
 import { runNativeHook, setCodexMode } from '../hooks/client.ts';
 import { findTool, installClaude, installCodex } from '../hooks/setup.ts';
+import { offerInfinitary } from '../infinitary/setup.ts';
 import { runStdio } from '../mcp/stdio.ts';
 import { installAutostart, removeAutostart } from './autostart.ts';
 import { Prompt } from './prompt.ts';
@@ -74,6 +75,7 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   }
   prompt.say(connectHelp(home));
   prompt.say();
+  await offerInfinitary(prompt, home);
   if (await prompt.yes('Start NudgeDeck automatically when you log in?', true)) {
     try {
       launchAtLogin();
@@ -94,6 +96,11 @@ async function main(args: string[]): Promise<void> {
     try {
       if (argument === 'claude-code' || argument === 'codex') await runNativeHook(new Home(defaultHome()), argument);
     } catch { /* Hooks give no decision if the local service home cannot be used. */ }
+    return;
+  }
+  if (command === 'check-infinitary') {
+    const { checkInfinitary } = await import('../infinitary/diagnostic.ts');
+    process.exitCode = await checkInfinitary();
     return;
   }
   const home = new Home(defaultHome());

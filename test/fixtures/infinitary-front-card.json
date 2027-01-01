@@ -1,0 +1,14 @@
+{
+  "id": "card-route-map-review",
+  "author": "crewmate",
+  "priority": 30,
+  "title": "Review the updated route map",
+  "meta": "Route planning",
+  "status": "ready",
+  "createdAt": 1798391660819,
+  "lifecycleId": "e7b9f9fa-5f28-4cf7-b8cc-c1f688ae6f23",
+  "offerId": "46d0b8b2-7f10-40ce-b414-86268e55b009",
+  "projects": [{ "projectId": "project-route-planning", "key": "ROUTE", "taskId": "task-route-map" }],
+  "body": "<p>The route map has <mark>three restored stops</mark>. Choose what to keep on the printed list.</p><figure aria-label=\"Stops on the list\"><svg viewBox=\"0 0 360 76\" width=\"100%\"><text x=\"10\" y=\"24\" fill=\"currentColor\">Stops before: 154</text><text x=\"10\" y=\"56\" fill=\"currentColor\">Stops after: 157</text></svg><figcaption>Counts from the route sheet.</figcaption></figure><route-coverage><p>Coverage includes the evening route.</p></route-coverage><fieldset data-inf-options-only><legend>What should the printout show?</legend><input id=\"per-stop\" type=\"radio\" name=\"print\" value=\"lines\" required><label for=\"per-stop\">One line per stop</label><input id=\"grouped\" type=\"radio\" name=\"print\" value=\"grouped\"><label for=\"grouped\">Group by street</label></fieldset><fieldset><legend>Which runs should be printed?</legend><input id=\"evening\" name=\"run\" type=\"checkbox\" value=\"evening\" data-inf-recommended><label for=\"evening\">Evening</label><input id=\"morning\" name=\"run\" type=\"checkbox\" value=\"morning\"><label for=\"morning\">Morning</label></fieldset><details><summary>Where the counts came from</summary><p>The three restored stops are on the signed route sheet.</p></details>",
+  "actions": [{ "id": "approve-map", "label": "Keep the updated map", "variant": "primary", "default": true, "effect": { "kind": "route-map-review" } }]
+}

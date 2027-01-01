@@ -82,9 +82,24 @@ An MCP connection can answer a question the tool chooses to ask, but it does not
 - Reply to a question to say something about it, with or without files. A tool that is waiting gets it at once, otherwise when it next collects, and can write back under the question.
 - A replaced or closed question can no longer be answered.
 
+## Optional: Infinitary
+
+On Linux and macOS, setup offers this connection only if it finds `infinitary-axi` on your `PATH`. In Infinitary, turn on **Infinitary command** under **Settings → Integrations**. Start or restart NudgeDeck from your own terminal or with your login service, never from an Infinitary task. NudgeDeck does not read Infinitary’s private data or work around its owner-command refusal. The Windows version of Infinitary does not provide this launcher.
+
+This switch gives programs you start the same authority as your Infinitary window. The optional bridge sends front cards, replies and files through Telegram. Leave it off if you do not want that content in a bot chat. The bridge is bound to the Telegram owner who enabled it. After replacing the bot or moving its owner, run setup again before using the bridge. If Infinitary is closed, declines a request or turns the switch off, NudgeDeck shows its explanation; MCP continues to work.
+
+- Review and send a card’s own buttons from Telegram. If its offer changes, buttons on the earlier message stop working. An answer on the computer closes it in Telegram. Buttons that open a window or depend on card scripts or hidden inputs need Infinitary’s window. Finish notes there, including any words or files you want to send with Done.
+- Reply to a card message to write to its thread. A plain message or file goes to the first mate. NudgeDeck adds and shows a note asking for finished files to be attached to a card. The first mate’s written answer replies to the Telegram message, even after a restart.
+- Send `/tasks` for the board, or `/tasks ROUTE-7` with your own task key to open one task. Select a task and choose **Steer**, **Stop** or **Continue**. For **Steer**, add words or files in the instruction field first.
+- A card attachment is downloaded in pieces and checked against its SHA-256 before NudgeDeck sends it as a Telegram document. To Infinitary, pictures are inline up to 5 MB each and 25 MB together; other inline files have a separate 25 MB budget. Files that do not fit inline travel by local reference, up to 1 GB each, subject to your Telegram bot’s receive limit.
+
+`nudgedeck check-infinitary` is a read-only check for your own terminal. It checks command reachability, lists front cards, draws one, and verifies one card file if present. It does not configure NudgeDeck, answer a card, change a task, or contact Telegram. It prints a JSON report with no card text, file names, or digests and removes its temporary drawing and file copy. For a full result, have a front card with an attachment available when you run it.
+
+The bridge uses the published [owner command](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/axi-commands.md#infinitary-from-your-terminal) and [contract](https://github.com/infinitary-labs/infinitary-apps/blob/main/docs/contract.json). A write that Infinitary did not confirm is never resent automatically. Check Infinitary before repeating it yourself.
+
 ## Files
 
-Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder and are never opened by it.
+Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files.
 
 ### Optional local Telegram Bot API server
 

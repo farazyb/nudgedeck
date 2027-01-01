@@ -85,3 +85,18 @@ export async function world(options: ServiceOptions & { paired?: boolean } = {})
   }
   return it;
 }
+
+/**
+ * Answers the questions setup asks after the look. Browsers and agent tools differ across computers,
+ * so any question without an answer in `answers` gets "n": a test installs nothing.
+ */
+export async function answerSetup(fake: FakeTelegram, screen: () => string, write: (text: string) => void, answers: [question: string, answer: string][]): Promise<void> {
+  const asked = /Download a small Chromium[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\?|Connect your Infinitary cards[^?]*\?|Start NudgeDeck automatically when you log in\?/;
+  for (let seen = 0; ;) {
+    await fake.until(() => asked.test(screen().slice(seen)), 'the next setup question');
+    const next = asked.exec(screen().slice(seen))!;
+    seen += next.index + next[0].length;
+    write(answers.find(([question]) => next[0].includes(question))?.[1] ?? 'n\n');
+    if (next[0].includes('when you log in')) return;
+  }
+}
