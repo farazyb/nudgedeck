@@ -9,7 +9,8 @@ next=$(cd "$2" && pwd)
 name=nudgedeck-journey
 docker build -q -t "$name" "$repo/test/journey"
 docker rm -f "$name" >/dev/null 2>&1 || true
-docker run -d --name "$name" --privileged --cgroupns=private \
+# JOURNEY_DOCKER can name narrower rights than --privileged, on a Docker that has them.
+docker run -d --name "$name" ${JOURNEY_DOCKER:---privileged} --cgroupns=private \
   -v "$repo:/repo:ro" -v "$current:/current:ro" -v "$next:/next:ro" "$name" >/dev/null
 trap 'docker rm -f "$name" >/dev/null' EXIT
 

@@ -14,4 +14,6 @@ cd "$work/package"
 npm version patch --no-git-tag-version >/dev/null
 sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$(node -p 'require("./package.json").version')\"/" plugins/claude-code/.claude-plugin/plugin.json
 rm plugins/claude-code/.claude-plugin/plugin.json.bak
-npm pack --silent --ignore-scripts --pack-destination "$out/next" >/dev/null
+# The copy is already built and has no compiler; npm runs "prepare" even when told to ignore scripts.
+npm pkg delete scripts.prepare
+npm pack --silent --pack-destination "$out/next" >/dev/null
