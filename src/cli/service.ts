@@ -12,6 +12,8 @@ import { stderrLog, type Log } from '../core/redact.ts';
 import { BrowserRenderer } from '../core/render/renderer.ts';
 import { nativeHooks } from '../hooks/service.ts';
 import { configuredBridge } from '../infinitary/setup.ts';
+import type { Transcribe } from '../core/inbound.ts';
+import { localSpeech } from '../voice/local.ts';
 import { mcpExtension } from '../mcp/http.ts';
 
 const PACKAGE = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string; private?: boolean };
@@ -22,6 +24,7 @@ export const PUBLISHED = PACKAGE.private !== true;
 export interface ServiceOptions {
   renderer?: Renderer;
   hookWaitMs?: number;
+  transcribe?: Transcribe;
   log?: Log;
   extensions?: Extension[];
   pollSeconds?: number;
@@ -53,6 +56,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
       renderer: options.renderer ?? new BrowserRenderer(home),
       extensions: [mcpExtension(VERSION), nativeHooks(options.hookWaitMs), ...(bridge ? [bridge] : []), ...(options.extensions ?? [])],
       log,
+      transcribe: options.transcribe ?? localSpeech(home),
       pollSeconds: options.pollSeconds,
       now: options.now,
     });

@@ -5,7 +5,7 @@ import { generation } from './owner.ts';
 import { errorText } from './redact.ts';
 import { NetworkError, TelegramError, type Telegram } from './telegram.ts';
 
-export type Lane = 'chat' | 'downloads';
+export type Lane = 'chat' | 'downloads' | 'speech';
 
 /** Writes work down before it is done, so a restart finds it. Call inside the transaction that caused it. */
 export function enqueue(ctx: Context, kind: string, payload: object, options: { lane?: Lane; once?: boolean; ahead?: boolean } = {}): number {

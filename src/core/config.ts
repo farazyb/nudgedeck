@@ -8,6 +8,7 @@ import { addSecret } from './redact.ts';
 export interface Config {
   port: number;
   theme: 'light' | 'dark';
+  voice?: 'local';
   /** A Chromium-family browser to draw cards with; found automatically when unset. */
   browserPath?: string;
   /** Where the Bot API is served. Tests point it at a local stand-in. */

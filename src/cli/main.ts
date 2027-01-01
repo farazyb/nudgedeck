@@ -16,7 +16,7 @@ import { runStdio } from '../mcp/stdio.ts';
 import { installAutostart, removeAutostart } from './autostart.ts';
 import { Prompt } from './prompt.ts';
 import { PUBLISHED, serviceStatus, startService, VERSION } from './service.ts';
-import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
+import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, chooseSpeech, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
 
 const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, through your own Telegram bot.
 
@@ -59,6 +59,7 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   if (theme === 'light' || theme === 'dark') home.saveConfig({ theme });
   await chooseBrowser(prompt, home);
   await chooseLocalApi(prompt, home);
+  await chooseSpeech(prompt, home);
   prompt.say();
   const claude = findTool('claude-code');
   if (claude && await prompt.yes('Install the NudgeDeck plugin for Claude Code?', false)) {

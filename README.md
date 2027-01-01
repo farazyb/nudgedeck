@@ -82,6 +82,31 @@ An MCP connection can answer a question the tool chooses to ask, but it does not
 - Reply to a question to say something about it, with or without files. A tool that is waiting gets it at once, otherwise when it next collects, and can write back under the question.
 - A replaced or closed question can no longer be answered.
 
+## Voice messages
+
+On Linux and macOS (x64 or arm64), `nudgedeck setup` offers local transcription. It
+asks before downloading the speech engine and model. You do not need a separate
+Python or FFmpeg installation, an account, or an API key. Run setup again to turn
+transcription off. Ordinary audio files are still just files.
+
+Send a Telegram voice message on its own for a connected tool that takes new
+messages, or reply to a card or to a free-text answer prompt. NudgeDeck replies
+under your recording with **What I understood** and passes on the full transcript
+as text. A free-text answer remains a draft until you tap to send it. Voice never
+runs bot commands, selects choices, presses buttons, or approves anything.
+
+Telegram receives the original message and the transcript shown in chat. Speech
+recognition happens on your computer, not at an online speech provider. A
+successful transcript follows the same route as your typed words; NudgeDeck
+keeps the original in its private received-files folder. If speech is off, fails,
+or produces no text, the bot tells you and handles the recording as an ordinary
+attachment. If no tool takes new messages, nothing goes to a tool. No audio or
+transcript is used to train a model by NudgeDeck.
+
+The local engine can take several minutes on a long recording. Telegram's file
+size limits still apply. Review the transcript, especially Persian mixed with
+English technical words and names; the model can mishear them.
+
 ## Optional: Infinitary
 
 On Linux and macOS, setup offers this connection only if it finds `infinitary-axi` on your `PATH`. In Infinitary, turn on **Infinitary command** under **Settings → Integrations**. Start or restart NudgeDeck from your own terminal or with your login service, never from an Infinitary task. NudgeDeck does not read Infinitary’s private data or work around its owner-command refusal. The Windows version of Infinitary does not provide this launcher.
@@ -99,7 +124,7 @@ The bridge uses the published [owner command](https://github.com/infinitary-labs
 
 ## Files
 
-Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files.
+Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files. Only voice messages are decoded, and only if you enable transcription.
 
 ### Optional local Telegram Bot API server
 
@@ -171,6 +196,30 @@ npm run check
 ```
 
 See [AGENTS.md](AGENTS.md).
+
+## Reproducing the voice benchmark
+
+The benchmark downloads pinned public models, the [FLEURS Persian test split](https://huggingface.co/datasets/google/fleurs), and sample recordings from the [Perle Persian–English benchmark](https://huggingface.co/datasets/Perle-ai/ASR_Code_Switch). It requires consent to download several gigabytes and can take over an hour on CPU. Use an empty disposable directory, not your NudgeDeck configuration directory.
+
+```sh
+node --experimental-strip-types scripts/voice-benchmark.mjs /path/to/disposable-voice-lab
+node --experimental-strip-types scripts/check-long-voice.mjs /path/to/disposable-voice-lab
+```
+
+The comparison uses identical CPU decoding settings for both models. It measures word error rate (insertions, deletions and substitutions divided by reference word count) on 100 distinct FLEURS Persian sentences and 20 mixed-language clips. The mixed-language check also measures edits to Latin words separately, so a transliteration into Persian does not count as an exact English term. The long-recording check sends one recording assembled from public test clips through the real service against a local Telegram stand-in and checks that the full decoder output reaches the message listener and appears in Telegram replies.
+
+### Measured results
+
+These runs used Linux on a four-core Intel Core i7-1065G7, with CPU int8 inference, faster-whisper 1.2.1, CTranslate2 4.9.5 and PyAV 16.1.0. Inference times exclude model loading and downloads.
+
+| Model | Persian word error (100 clips) | Persian inference time (26:21 audio) | Mixed word error (20 clips) | Mixed Latin-word error |
+| --- | ---: | ---: | ---: | ---: |
+| Whisper large-v3-turbo | 20.1% (518 / 2,581) | 49:23 | 35.3% (115 / 326) | 68.9% (62 / 90) |
+| Nava, Persian-tuned | 12.3% (317 / 2,581) | 30:39 | 37.1% (121 / 326) | 100% (90 / 90) |
+
+Neither model reached 10% word error on Persian. Nava was better and faster on Persian alone; turbo was better at retaining English in mixed speech, though it still missed many Latin words. The Latin-word metric counts edits rather than distinct wrong terms, and includes transliteration as an error. These are sample results, not accuracy guarantees for dictation.
+
+A separate test assembled 37 recorded sentences into one 10:12 Ogg voice message. With large-v3-turbo, the service passed all 974 decoded words to the message listener, checked that decoding reached the last sentence, and showed the transcript in two replies beneath the recording in the Telegram stand-in. This checks delivery, not the accuracy of all 974 words.
 
 ## License
 

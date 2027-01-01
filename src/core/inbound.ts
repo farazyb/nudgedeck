@@ -11,7 +11,7 @@ import { generation, nextChoice, owner, pairingState, tryPairing, type Owner } f
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
-import { type CallbackQuery, type Message, type Telegram, type TgFile, type Update } from './telegram.ts';
+import { NetworkError, type CallbackQuery, type Message, type Telegram, type TgFile, type Update } from './telegram.ts';
 
 /** What bridges and hooks add to the chat. */
 export interface Listeners {
@@ -37,7 +37,27 @@ export const HELP =
 type Target =
   | { kind: 'reply'; replyId: number; card: number; version: number; text: string; to: number }
   | { kind: 'write'; card: number; version: number; question: string; text: string; to: number; order: number }
-  | { kind: 'message'; source: string; text: string; to: number };
+  | { kind: 'message'; source: string; text: string; to: number }
+  | { kind: 'unavailable'; notice: string; text: string; to: number };
+
+/** What a recording said. Words in another language are left out, and the language is named instead. */
+export interface Heard {
+  text: string;
+  language?: string;
+}
+
+/** Nothing when speech is not set up. */
+export type Transcribe = (path: string, signal: AbortSignal) => Promise<Heard | undefined>;
+
+const VOICE_FAILED = 'Voice transcription failed. The recording was kept.';
+const VOICE_OFF = 'Voice transcription is not set up. The recording was kept.';
+const NO_SPEECH = 'No speech was understood. The recording was kept.';
+
+/** `code` is what the engine reports, such as "fa" or "de". */
+function otherLanguage(code: string): string {
+  const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
+  return `This sounds like ${name && name !== code ? name : 'a language other than English'}, and voice transcription is English only, so it was not turned into text. The recording was kept.`;
+}
 
 interface Download {
   /** When the message arrived; names the folders, so a resumed download fills the same ones. */
@@ -220,6 +240,11 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
   const at = first.message_id;
   const stamp = ctx.now().toString(36);
 
+  // A voice note still gets its transcript even if the destination will not accept it.
+  const unavailable = (notice: string): void => {
+    finish(ctx, listeners, { stamp, files: files.filter((f) => f.voice), refused, target: { kind: 'unavailable', notice, text, to: at } });
+  };
+
   ctx.store.tx(() => {
     for (const file of tooBig) {
       say(ctx, `${fileName(file.name)} is ${megabytes(file.size!)}. A Telegram bot can receive up to ${limit / (1024 * 1024)} MB, so it was not passed on. It is still in this chat.`, {
@@ -241,16 +266,20 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
     const card = repliedTo?.card_id ? loadCard(ctx, repliedTo.card_id) : undefined;
 
     if (card && ctx.store.meta(`owner-extension:${card.source}`) !== undefined && listeners.grant(card.source) !== generation(ctx.store)) {
-      say(ctx, 'This connection is no longer enabled. Nothing was passed on.', { replyTo: at });
+      unavailable('This connection is no longer enabled. Nothing was passed on.');
       return;
     }
     if (card && repliedTo!.role === 'prompt') {
       // A prompt belongs to the version it asked about; words written to it never reach another.
       if (card.status !== 'open' || card.version !== repliedTo!.version) {
-        say(ctx, CLOSED_PROMPT, { replyTo: at });
+        unavailable(CLOSED_PROMPT);
         return;
       }
       const question = (JSON.parse(repliedTo!.data) as { question: string }).question;
+      if (files.some((f) => f.voice) && card.data.questions?.find((q) => q.name === question)?.kind !== 'text') {
+        unavailable('Voice does not change choices. Tap an option or type your write-in answer.');
+        return;
+      }
       finish(ctx, listeners, { stamp, files, refused, target: { kind: 'write', card: card.id, version: card.version, question, text, to: at, order } });
       return;
     }
@@ -261,7 +290,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
     }
     if (repliedTo?.origin) {
       const origin = JSON.parse(repliedTo.origin) as Origin;
-      say(ctx, `${origin.tool} cannot be reached from here; it only reads answers to its questions. Nothing was passed on.`, { replyTo: at });
+      unavailable(`${origin.tool} cannot be reached from here; it only reads answers to its questions. Nothing was passed on.`);
       return;
     }
     const command = (first.text ?? '').match(/^\/([a-z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
@@ -274,7 +303,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
     }
     const takers = listeners.messages();
     if (!takers.length) {
-      say(ctx, 'No connected tool takes new messages, so this was not passed on. To answer a question, tap its buttons or reply to it.', { replyTo: at });
+      unavailable('No connected tool takes new messages, so this was not passed on. To answer a question, tap its buttons or reply to it.');
       return;
     }
     finish(ctx, listeners, { stamp, files, refused, target: { kind: 'message', source: takers[0], text, to: at } });
@@ -289,14 +318,20 @@ const CLOSED_PROMPT = 'That question no longer takes answers, so your words were
 
 /** Downloads first when there are files; the words are applied once every file is settled. */
 function finish(ctx: Context, listeners: Listeners, download: Download): void {
-  const source = download.target.kind === 'message' ? download.target.source : loadCard(ctx, download.target.card)?.source;
+  const { target } = download;
+  const source = target.kind === 'message' ? target.source : target.kind === 'unavailable' ? undefined : loadCard(ctx, target.card)?.source;
   const grant = source === undefined ? undefined : listeners.grant(source);
-  if (download.files.length) enqueue(ctx, 'download', { ...download, ownerSource: grant === undefined ? undefined : source, ownerSession: grant }, { lane: 'downloads' });
+  const lane = download.files.some((f) => f.voice) ? 'speech' : 'downloads';
+  if (download.files.length) enqueue(ctx, 'download', { ...download, ownerSource: grant === undefined ? undefined : source, ownerSession: grant }, { lane });
   else apply(ctx, listeners, download.target, [], download.refused);
 }
 
 /** `saved` are the files that arrived and `missed` the captions of those that did not. */
 function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRef[], missed: string[]): boolean {
+  if (target.kind === 'unavailable') {
+    say(ctx, target.notice, { replyTo: target.to });
+    return false;
+  }
   const plain = target.text;
   const text = [plain, ...saved.map((f) => f.caption), ...missed].filter(Boolean).join('\n');
   if (target.kind === 'message') {
@@ -336,11 +371,14 @@ function apply(ctx: Context, listeners: Listeners, target: Target, saved: FileRe
   return true;
 }
 
-export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
+export function inboundJobs(ctx: Context, listeners: Listeners, signal: AbortSignal, transcribe?: Transcribe): Handlers {
   async function download(job: Download, work: Work): Promise<void> {
     if (job.ownerSource !== undefined && listeners.grant(job.ownerSource) !== job.ownerSession) return;
     const saved: FileRef[] = [];
     const missed: Attachment[] = [];
+    const transcripts: { message: number; text: string }[] = [];
+    // The owner's recordings stay on this computer, whatever becomes of the message.
+    const recordings = new Set<string>();
     // Said only once every file is settled, so a retry does not say it twice.
     const why: string[] = [];
     let kept = false;
@@ -355,6 +393,27 @@ export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
           if (!work.current()) return;
           const target = targetPath(ctx.home.received, `${job.stamp}-${file.message}`, name);
           const got = await work.telegram.download(info.file_path, target, file.size ?? info.file_size);
+          if (file.voice) {
+            recordings.add(target);
+            if (!work.current()) return;
+            let heard: Heard | undefined;
+            let failed = false;
+            try {
+              heard = await transcribe?.(target, signal);
+            } catch {
+              // Never disclose worker output or environment details in chat or logs.
+              failed = true;
+            }
+            if (signal.aborted) throw new NetworkError('Voice transcription stopped with the service');
+            const text = heard?.text.trim();
+            if (text) {
+              transcripts.push({ message: file.message, text });
+              // Treat the transcript as words, not as a command or a synthetic Telegram update.
+              if (file.words) job.target.text = [job.target.text, file.words].filter(Boolean).join('\n');
+              continue;
+            }
+            why.push(failed ? VOICE_FAILED : heard === undefined ? VOICE_OFF : heard.language ? otherLanguage(heard.language) : NO_SPEECH);
+          }
           saved.push({ name, path: target, ...got, ...(file.words ? { caption: file.words } : {}) });
         } catch (error) {
           if (retryable(error)) throw error;
@@ -364,10 +423,12 @@ export function inboundJobs(ctx: Context, listeners: Listeners): Handlers {
       }
       work.done(() => {
         for (const text of why) say(ctx, text, { replyTo: job.target.to });
+        for (const { message, text } of transcripts) say(ctx, text, { head: 'What I understood', replyTo: message, replyOnEveryPart: true });
+        job.target.text = [job.target.text, ...transcripts.map(({ text }) => text)].filter(Boolean).join('\n');
         kept = apply(ctx, listeners, job.target, saved, job.refused.concat(missed.map(lost)).filter(Boolean));
       });
     } finally {
-      if (!kept) for (const { path } of saved) rmSync(path, { force: true });
+      if (!kept) for (const { path } of saved) if (!recordings.has(path)) rmSync(path, { force: true });
     }
   }
 
