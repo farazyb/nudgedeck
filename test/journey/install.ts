@@ -209,6 +209,7 @@ async function update(tarball: string): Promise<void> {
   registry.closeAllConnections();
   registry.close();
   assert.match(screen, new RegExp(`NudgeDeck ${next} is running\\.`));
+  assert.doesNotMatch(screen, /ExperimentalWarning/);
   assert.equal(run('nudgedeck', ['--version']).trim(), next);
   await running(before);
   assert.match(pluginList(), new RegExp(`nudgedeck@nudgedeck-local[\\s\\S]*${next}`));

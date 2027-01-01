@@ -154,7 +154,8 @@ export async function chooseBrowser(prompt: Prompt, home: Home): Promise<void> {
       const problem = await canDraw(home);
       if (!problem) return prompt.say('Cards are drawn with the downloaded browser.');
       prompt.say(`The downloaded browser could not start safely: ${problem.split('\n')[0]}`);
-      if (/sandbox/i.test(problem)) prompt.say('This system blocks its sandbox. Installing Chrome or Chromium from your system usually fixes that.');
+      // Usually a blocked sandbox, which the browser does not always say.
+      prompt.say('Installing Chrome or Chromium from your system usually fixes that; then run "nudgedeck setup" again.');
     } catch (error) {
       prompt.say(`The download failed: ${errorText(error)}`);
     }

@@ -13,7 +13,8 @@ import { serviceStatus } from './service.ts';
 
 const PROJECT = 'github.com/farazyb/nudgedeck';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const MAIN = join(ROOT, 'dist', 'cli', 'main.js');
+/** The installed command, which keeps Node's warnings about SQLite out of sight. */
+const BIN = join(ROOT, 'dist', 'cli', 'bin.js');
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -38,7 +39,7 @@ export function newer(candidate: string, current: string): boolean {
 }
 
 export function launchAtLogin(home: Home): void {
-  installAutostart({ node: process.execPath, main: MAIN, home: process.env.NUDGEDECK_HOME, log: join(home.dir, 'service.log') });
+  installAutostart({ node: process.execPath, main: BIN, home: process.env.NUDGEDECK_HOME, log: join(home.dir, 'service.log') });
 }
 
 /** Whether the service answers within a few seconds of being started. */
@@ -68,7 +69,7 @@ export function update(version: string, say: (text: string) => void, prefix = in
   if (!newer(published.version, version)) return say(`NudgeDeck ${version} is the newest version.`);
   run(npm(), ['install', '--global', '--prefix', prefix, `nudgedeck@${published.version}`], { stdio: 'inherit' });
   // The rest runs as the new version, from the files just installed.
-  run(process.execPath, [MAIN, 'after-update'], { stdio: 'inherit' });
+  run(process.execPath, [BIN, 'after-update'], { stdio: 'inherit' });
 }
 
 /** Brings what setup made up to the version now installed. */
