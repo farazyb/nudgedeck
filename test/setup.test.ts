@@ -46,6 +46,10 @@ test('setup pairs without showing the token and never calls Infinitary when the 
   // The local server is opt-in, so Enter alone must leave it off.
   await answerSetup(fake, () => screen, (text) => child.stdin.write(text), [['local Bot API server', '\n']]);
   assert.equal(await ended, 0, screen);
+  // Intent: setup says plainly that speech is English only. Speech is offered on Linux and macOS, x64 and arm64.
+  if (['linux', 'darwin'].includes(process.platform) && ['x64', 'arm64'].includes(process.arch)) {
+    assert.match(screen, /turn English speech into text[\s\S]*Other languages are not transcribed\.[\s\S]*turn on English transcription\? \[y\/N\]/);
+  }
   assert.match(screen, /Use Telegram’s local Bot API server\? \[y\/N\]/);
   assert.match(screen, /Connect your Infinitary cards/);
   assert.equal(existsSync(commandRan), false, 'setup called the owner command even though the bridge was declined');

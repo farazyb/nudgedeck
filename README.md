@@ -84,28 +84,36 @@ An MCP connection can answer a question the tool chooses to ask, but it does not
 
 ## Voice messages
 
-On Linux and macOS (x64 or arm64), `nudgedeck setup` offers local transcription. It
-asks before downloading the speech engine and model. You do not need a separate
-Python or FFmpeg installation, an account, or an API key. Run setup again to turn
-transcription off. Ordinary audio files are still just files.
+**Voice transcription is English only.** Speech in another language is not turned into text. Typed
+messages and questions in any language work as before, Persian included.
 
-Send a Telegram voice message on its own for a connected tool that takes new
-messages, or reply to a card or to a free-text answer prompt. NudgeDeck replies
-under your recording with **What I understood** and passes on the full transcript
-as text. A free-text answer remains a draft until you tap to send it. Voice never
-runs bot commands, selects choices, presses buttons, or approves anything.
+On Linux and macOS (x64 or arm64), `nudgedeck setup` offers local transcription. It asks before
+downloading the speech engine and model, about 2 GB. You do not need a separate Python or FFmpeg
+installation, an account, or an API key. Run setup again to turn transcription off. Ordinary audio
+files are still just files.
 
-Telegram receives the original message and the transcript shown in chat. Speech
-recognition happens on your computer, not at an online speech provider. A
-successful transcript follows the same route as your typed words; NudgeDeck
-keeps the original in its private received-files folder. If speech is off, fails,
-or produces no text, the bot tells you and handles the recording as an ordinary
-attachment. If no tool takes new messages, nothing goes to a tool. No audio or
-transcript is used to train a model by NudgeDeck.
+Send a Telegram voice message on its own for a connected tool that takes new messages, or reply to a
+card or to a free-text answer prompt. NudgeDeck replies under your recording with **What I
+understood** and passes on the full transcript as text. A free-text answer remains a draft until you
+tap to send it. Voice never runs bot commands, selects choices, presses buttons, or approves anything.
 
-The local engine can take several minutes on a long recording. Telegram's file
-size limits still apply. Review the transcript, especially Persian mixed with
-English technical words and names; the model can mishear them.
+Telegram receives the original message and the transcript shown in chat. Speech recognition happens
+on your computer, not at an online speech provider. A successful transcript follows the same route as
+your typed words. NudgeDeck keeps every recording in its private received-files folder. If speech is
+off, fails, or produces no text, the bot tells you and handles the recording as an ordinary
+attachment. If no tool takes new messages, nothing goes to a tool. No audio or transcript is used to
+train a model by NudgeDeck.
+
+The engine listens to what language each 30 seconds of speech sounds like:
+
+- When all of it sounds like another language, no words are made up: the bot says which language it
+  heard, and passes the recording on as a file.
+- When only part of it does, the words are passed on with a warning at their top.
+- A few words or a short passage of another language inside English speech may go unnoticed, and
+  come out as wrong or invented English.
+
+Read the transcript before you rely on it, especially names and technical terms. A long recording can
+take several minutes, and Telegram's file size limits still apply.
 
 ## Optional: Infinitary
 
