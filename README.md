@@ -107,7 +107,7 @@ No MCP connection lets you start a turn in a tool or type into its session: a to
 
 ### Claude Code
 
-Its permission requests reach Telegram only when Claude Code asks you; in auto mode it rarely does. Its normal prompt stays usable. If you answer on the computer, NudgeDeck closes the Telegram card when it learns the prompt ended; for a long-running command approved on the computer, that can be as late as the command's end. **Always allow** appears only for allow rules Claude Code suggests saving, and asks a second tap. NudgeDeck does not change permission modes.
+Its permission requests reach Telegram only when Claude Code asks you; in auto mode it rarely does. Its normal prompt stays usable. If you answer on the computer, NudgeDeck closes the Telegram card when it learns the prompt ended; for a long-running command approved on the computer, that can be as late as the command's end. **Always allow** appears only for allow rules Claude Code suggests saving. The card says in plain words what it would allow from then on and where that is saved, and the button asks a second tap. NudgeDeck does not change permission modes.
 
 ### Codex
 
