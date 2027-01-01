@@ -1,5 +1,6 @@
 """Measures the local speech engine on public English audio. Run through voice-benchmark.mjs."""
 import csv
+import hashlib
 import html
 from importlib.metadata import version
 import io
@@ -25,6 +26,7 @@ RATE = 16000
 FLEURS = 'https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/'
 # ACL 60/60: conference talks on language technology, with their technical terms marked.
 ACL = 'https://aclanthology.org/attachments/2023.iwslt-1.2.dataset.zip'
+ACL_SHA256 = '5f2a3855b5f442c83e6461c32e8a8deb6c2b053518b02b957eb4686bacfce7cc'
 LONG_TALK = '2022.acl-long.410'
 # Not English, to see that speech in another language is not turned into English unnoticed.
 OTHERS = ['fa_ir', 'de_de', 'es_419', 'tr_tr', 'ar_eg']
@@ -65,9 +67,12 @@ def acl_folder():
     if not (folder / 'eval' / 'full_wavs').exists():
         archive = ROOT / 'data' / 'acl6060.zip'
         archive.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
         with urlopen(ACL, timeout=60) as response, archive.open('wb') as out:
             while block := response.read(1 << 20):
+                digest.update(block)
                 out.write(block)
+        assert digest.hexdigest() == ACL_SHA256, 'the talk archive is not the one the numbers were measured on'
         with zipfile.ZipFile(archive) as z:
             wanted = re.compile(r'2/acl_6060/eval/(full_wavs/|segmented_wavs/gold/|text/)')
             z.extractall(ROOT / 'data' / 'acl', [n for n in z.namelist() if wanted.match(n)])

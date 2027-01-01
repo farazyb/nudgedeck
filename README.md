@@ -95,11 +95,12 @@ files are still just files.
 Send a Telegram voice message on its own for a connected tool that takes new messages, or reply to a
 card or to a free-text answer prompt. NudgeDeck replies under your recording with **What I
 understood** and passes on the full transcript as text. A free-text answer remains a draft until you
-tap to send it. Voice never runs bot commands, selects choices, presses buttons, or approves anything.
+tap to send it. Voice never runs bot commands, selects choices, presses buttons, or approves anything, so a
+write-in beside choices has to be typed.
 
 Telegram receives the original message and the transcript shown in chat. Speech recognition happens
 on your computer, not at an online speech provider. A successful transcript follows the same route as
-your typed words. NudgeDeck keeps every recording in its private received-files folder. If speech is
+your typed words. NudgeDeck keeps each recording it downloads in its private received-files folder. If speech is
 off, fails, or produces no text, the bot tells you and handles the recording as an ordinary
 attachment. If no tool takes new messages, nothing goes to a tool. No audio or transcript is used to
 train a model by NudgeDeck.
@@ -113,7 +114,8 @@ The engine listens to what language each 30 seconds of speech sounds like:
   come out as wrong or invented English.
 
 Read the transcript before you rely on it, especially names and technical terms. A long recording can
-take several minutes, and Telegram's file size limits still apply.
+take several minutes, and what you type meanwhile can arrive first. Telegram's file size limits still
+apply.
 
 ## Optional: Infinitary
 
