@@ -218,9 +218,9 @@ Version 0.1.0 has automated tests on Linux and macOS, and a smaller set of check
 - Codex with a signed-in account and real Telegram.
 - With a signed-in Claude Code: its questions, refusing a request, **Always allow**, the installed plugin and auto mode.
 - A file over 50 MB through real Telegram.
-- A dangerous choice, a written answer and moving the owner on a phone.
+- Moving the bot to another Telegram account.
 - The Infinitary bridge's answers, thread replies and file transfers against a real Infinitary.
-- A restart of a real Mac.
+- A restart of a real computer: the automated tests restart a Linux container and reload the macOS login service.
 
 ## Known limit
 
