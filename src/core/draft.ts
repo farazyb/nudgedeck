@@ -44,7 +44,8 @@ export function write(q: Question, draft: Draft, text: string, files: FileRef[],
 export interface Resolved {
   fields: Record<string, FieldAnswer>;
   missing: Question[];
-  danger: boolean;
+  /** The words of what is marked dangerous in this answer: the button, and choices picked. */
+  dangers: string[];
 }
 
 /** What pressing this button would send. Only an optional question left alone takes its default. */
@@ -52,7 +53,7 @@ export function resolve(spec: CardSpec, draft: Draft, action: Action): Resolved 
   // No prototype, so a question named "__proto__" is stored like any other.
   const fields = Object.create(null) as Record<string, FieldAnswer>;
   const missing: Question[] = [];
-  let danger = action.danger === true;
+  const dangers = action.danger ? [action.label] : [];
   for (const q of spec.questions ?? []) {
     const selected = own(draft.picks, q.name);
     const written = own(draft.written, q.name);
@@ -65,9 +66,9 @@ export function resolve(spec: CardSpec, draft: Draft, action: Action): Resolved 
       fields[q.name] = { values: [], ...(q.kind === 'many' && selected === undefined ? { untouched: true } : {}) };
       if (q.required && !action.skipsRequired) missing.push(q);
     }
-    if (q.options?.some((o) => o.danger && fields[q.name].values.includes(o.value))) danger = true;
+    for (const o of q.options ?? []) if (o.danger && fields[q.name].values.includes(o.value)) dangers.push(o.label);
   }
-  return { fields, missing, danger };
+  return { fields, missing, dangers };
 }
 
 /** One answer in words, using the labels the owner saw. */

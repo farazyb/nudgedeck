@@ -303,7 +303,8 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
       const words = fieldWords(q, field);
       lines.push(`${i + 1}. ${q.label}`, `→ ${words ? `${field.defaulted ? '(default) ' : ''}${words}` : 'nothing chosen'}`, '');
     }
-    const head = review.step === 'danger' ? `“${action.label}” is marked as dangerous. Send it anyway?` : 'Check your answers';
+    const dangers = resolved.dangers.map((words) => `“${words}”`).join(' and ');
+    const head = review.step === 'danger' ? `${dangers} ${resolved.dangers.length > 1 ? 'are' : 'is'} marked as dangerous. Send it anyway?` : 'Check your answers';
     const missing = resolved.missing.map((q) => `Missing: question ${(card.data.questions ?? []).indexOf(q) + 1} “${q.label}” is required.`);
     const button = actionsOf(card.data).length > 1 || action.id !== 'send' ? action.label : undefined;
     const text = [head, `${label(card.data)}: ${card.data.title}`, '', ...lines, ...(button && review.step === 'check' ? [`Button: ${button}`] : []), ...missing]
