@@ -1,0 +1,41 @@
+{
+  "english": {
+    "text": "Many people don't think about them as dinosaurs because they have feathers and can fly.",
+    "windows": [
+      [
+        "en",
+        0.999
+      ]
+    ]
+  },
+  "persian": {
+    "text": "This law is based on this law and is based on the conflict of human rights that is in the context of the Palestine of the United States of the 16th of 1967.",
+    "windows": [
+      [
+        "fa",
+        0.994
+      ]
+    ]
+  },
+  "mixed": {
+    "text": "however due to the slow communication channels styles in the west could lag behind by twenty five to thirty years all nouns alongside the world say for you always begin with a capital letter even in the middle of a sentence to the north and within easy reach is a romantic and fascinating town of cintra and which was made famous to foreigners after a glowing account of the splendors recorded by lord byron the cabbage juice changes color depending on how acidic basic alkaline the chemical is many people don't think about the mercenaries because they have feathers and he's gone this in constitution, it has an inclusive belief that the intellectual can be based on the religiousism of the united states this commission was to march to a more government firm as intended this committee is based on the rights and of those individuals that under the privilege of the communists",
+    "windows": [
+      [
+        "en",
+        1
+      ],
+      [
+        "fa",
+        0.725
+      ],
+      [
+        "fa",
+        0.994
+      ]
+    ]
+  },
+  "silence": {
+    "text": "",
+    "windows": []
+  }
+}
