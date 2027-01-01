@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -79,39 +80,66 @@ test('the Claude Code plugin carries the package’s version, which is how Claud
   assert.equal(version('../plugins/claude-code/.claude-plugin/plugin.json'), version('../package.json'));
 });
 
-/** `npm view <name> version repository.url --json`, in the shape real npm prints it. */
-const viewed = (version: string, repository: string): string => JSON.stringify({ version, 'repository.url': `git+https://github.com/${repository}.git` }, null, 2);
+const RELEASES = 'https://github.com/farazyb/nudgedeck/releases';
 
-function updating(answer: string, prefix: string | undefined) {
-  const installs: string[][] = [];
-  const said: string[] = [];
-  const run = (_file: string, args: string[]): string | undefined => {
-    if (args[0] === 'view') return answer;
-    installs.push(args);
+/** GitHub's releases as update reads them: where "latest" leads, the checksum list and the package. */
+function releases(newest: string, sums: (bytes: Buffer) => string) {
+  const bytes = Buffer.from(`the package of ${newest}`);
+  const asked: string[] = [];
+  const get = async (url: string): Promise<Response> => {
+    asked.push(url);
+    if (url === `${RELEASES}/latest`) return new Response(null, { status: 302, headers: { location: `${RELEASES}/tag/v${newest}` } });
+    if (url === `${RELEASES}/download/v${newest}/SHA256SUMS`) return new Response(sums(bytes));
+    if (url === `${RELEASES}/download/v${newest}/nudgedeck-${newest}.tgz`) return new Response(new Uint8Array(bytes));
+    return new Response(null, { status: 404 });
   };
-  return { installs, said, go: () => update('0.1.0', (text) => said.push(text), prefix, run) };
+  return { bytes, asked, get };
 }
 
-// The intent kept from the unpublished builds: nothing installs someone else's package under this name.
-test('update installs the newer version only when npm’s package is this project’s', () => {
-  const theirs = updating(viewed('9.0.0', 'someone/nudgedeck'), '/npm');
-  assert.throws(theirs.go, /not from this project/);
-  assert.deepEqual(theirs.installs, []);
+function updating(from: ReturnType<typeof releases>, prefix: string | undefined) {
+  const installs: string[][] = [];
+  const installed: Buffer[] = [];
+  const said: string[] = [];
+  const run = (_file: string, args: string[]): void => {
+    installs.push(args);
+    if (args[0] === 'install') installed.push(readFileSync(args.at(-1)!));
+  };
+  return { installs, installed, said, go: () => update('0.1.0', (text) => said.push(text), prefix, run, from.get) };
+}
 
-  const ours = updating(viewed('0.2.0', 'farazyb/nudgedeck'), '/npm');
-  ours.go();
-  assert.deepEqual(ours.installs[0], ['install', '--global', '--prefix', '/npm', 'nudgedeck@0.2.0']);
+// As shasum writes it, for the package beside another file.
+const right = (bytes: Buffer): string => `${'0'.repeat(64)}  notes.txt\n${createHash('sha256').update(bytes).digest('hex')}  nudgedeck-0.2.0.tgz\n`;
+
+// Intent: an update command with checksums, and nothing installs someone else's package under this name.
+test('update installs the newer release from this project’s GitHub, only when its checksum matches', async () => {
+  const good = releases('0.2.0', right);
+  const ours = updating(good, '/npm');
+  await ours.go();
+  assert.deepEqual(ours.installs[0].slice(0, 4), ['install', '--global', '--prefix', '/npm']);
+  assert.deepEqual(ours.installed, [good.bytes]);
   assert.equal(ours.installs[1].at(-1), 'after-update');
+  assert.equal(good.asked.every((url) => url.startsWith(`${RELEASES}/`)), true, good.asked.join(' '));
 
-  const same = updating(viewed('0.1.0', 'farazyb/nudgedeck'), '/npm');
-  same.go();
+  const changed = updating(releases('0.2.0', () => `${'0'.repeat(64)}  nudgedeck-0.2.0.tgz\n`), '/npm');
+  await assert.rejects(changed.go(), /does not match its checksum/);
+  assert.deepEqual(changed.installs, []);
+
+  const same = updating(releases('0.1.0', right), '/npm');
+  await same.go();
   assert.deepEqual(same.installs, []);
   assert.deepEqual(same.said, ['NudgeDeck 0.1.0 is the newest version.']);
 });
 
-test('update leaves a copy run from a folder alone', () => {
-  const folder = updating(viewed('0.2.0', 'farazyb/nudgedeck'), undefined);
-  folder.go();
+test('update leaves a copy run from a folder alone', async () => {
+  const folder = updating(releases('0.2.0', right), undefined);
+  await folder.go();
   assert.deepEqual(folder.installs, []);
   assert.match(folder.said[0], /not from an npm install/);
+});
+
+// Intent: the first lines of the README hold the exact install command, for the version they ship with.
+test('the README installs the release of the package’s version', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  const first = readFileSync(new URL('../README.md', import.meta.url), 'utf8').split('```')[1];
+  assert.equal(first, `sh\nnpm install -g ${RELEASES}/download/v${version}/nudgedeck-${version}.tgz && nudgedeck setup\n`);
 });

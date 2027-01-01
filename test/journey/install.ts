@@ -187,27 +187,34 @@ async function restarted(fake: FakeTelegram): Promise<void> {
   await (await agentSends(fake, 'Hello after the restart')).close();
 }
 
-/** "nudgedeck update" with a newer version on a stand-in for the npm registry. */
+/**
+ * "update" with a newer release on a stand-in for the project's GitHub releases. The command itself
+ * goes to GitHub, so the installed update is called with its requests sent to the stand-in.
+ */
 async function update(tarball: string): Promise<void> {
-  const next = basename(tarball).match(/^nudgedeck-(\d+\.\d+\.\d+)\.tgz$/)![1];
-  const manifest = JSON.parse(run('tar', ['-xzOf', tarball, 'package/package.json'])) as Record<string, unknown>;
-  const registry = createServer((asked, response) => {
-    if (asked.url === '/nudgedeck') {
-      const integrity = `sha512-${createHash('sha512').update(readFileSync(tarball)).digest('base64')}`;
-      const dist = { tarball: `http://127.0.0.1:${port}/nudgedeck.tgz`, integrity };
-      return void response.end(JSON.stringify({ name: 'nudgedeck', 'dist-tags': { latest: next }, versions: { [next]: { ...manifest, dist } } }));
-    }
-    if (asked.url === '/nudgedeck.tgz') return void response.end(readFileSync(tarball));
-    // Everything else NudgeDeck depends on comes from the real registry.
-    response.writeHead(302, { location: `https://registry.npmjs.org${asked.url}` }).end();
+  const name = basename(tarball);
+  const next = name.match(/^nudgedeck-(\d+\.\d+\.\d+)\.tgz$/)![1];
+  const releases = createServer((asked, response) => {
+    if (asked.url === '/latest') return void response.writeHead(302, { location: `/tag/v${next}` }).end();
+    if (asked.url === `/download/v${next}/SHA256SUMS`) return void response.end(`${createHash('sha256').update(readFileSync(tarball)).digest('hex')}  ${name}\n`);
+    if (asked.url === `/download/v${next}/${name}`) return void response.end(readFileSync(tarball));
+    response.writeHead(404).end();
   });
-  await new Promise<void>((resolve) => registry.listen(0, '127.0.0.1', resolve));
-  const port = (registry.address() as { port: number }).port;
-  process.env.npm_config_registry = `http://127.0.0.1:${port}/`;
+  await new Promise<void>((resolve) => releases.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(releases.address() as { port: number }).port}`;
+  const installed = join(run('npm', ['root', '-g']).trim(), 'nudgedeck', 'dist', 'cli', 'install.js');
+  const script = `const { update } = await import(${JSON.stringify(installed)});
+    await update(process.argv[1], console.log, undefined, undefined, (url, options) => fetch(url.replace('https://github.com/farazyb/nudgedeck/releases', process.argv[2]), options));`;
   const before = await running();
-  const screen = await converse(['update'], []);
-  registry.closeAllConnections();
-  registry.close();
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script, run('nudgedeck', ['--version']).trim(), base], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 240_000 });
+  let screen = '';
+  child.stdout.on('data', (chunk) => (screen += chunk));
+  child.stderr.on('data', (chunk) => (screen += chunk));
+  const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+  releases.closeAllConnections();
+  releases.close();
+  process.stdout.write(screen);
+  assert.equal(code, 0, screen);
   assert.match(screen, new RegExp(`NudgeDeck ${next} is running\\.`));
   assert.doesNotMatch(screen, /ExperimentalWarning/);
   assert.equal(run('nudgedeck', ['--version']).trim(), next);

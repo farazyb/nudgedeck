@@ -1,6 +1,6 @@
 name: release
 
-# A tag "v<version>" makes the GitHub release. Publishing to npm stays a person's step:
+# A tag "v<version>" makes the GitHub release, which is where NudgeDeck is installed and updated from:
 # see docs/releasing.md.
 on:
   push:
