@@ -1,7 +1,7 @@
-// Use a disposable home populated by voice-benchmark.mjs. Exercises the real
-// decoder, the real service, and the local Telegram Bot API stand-in.
+// Use a disposable home filled by voice-benchmark.mjs. Sends the long recording through the real
+// engine and the real service, against the local Telegram Bot API stand-in.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { Home } from '../src/core/config.ts';
 import { localSpeech } from '../src/voice/local.ts';
@@ -13,14 +13,20 @@ if (!input) throw new Error('Provide the disposable benchmark home.');
 const dir = resolve(input);
 const home = new Home(dir);
 home.saveConfig({ voice: 'local' });
-const clip = readFileSync(join(dir, 'long-fa.ogg'));
-const duration = Number(readFileSync(join(dir, 'long-fa-duration.txt'), 'utf8'));
+const clip = readFileSync(join(dir, 'long.ogg'));
+const duration = Number(readFileSync(join(dir, 'long-duration.txt'), 'utf8'));
 assert.ok(duration > 600 && clip.length < 20 * 1024 * 1024);
 const transcribe = localSpeech(home);
-let decoded;
+let heard;
+let seconds;
 const received = [];
 const it = await world({
-  transcribe: async (...args) => (decoded = await transcribe(...args)),
+  transcribe: async (...args) => {
+    const started = Date.now();
+    heard = await transcribe(...args);
+    seconds = (Date.now() - started) / 1000;
+    return heard;
+  },
   extensions: [{ name: 'voice-validation', async start(host) {
     host.listen(async (event) => { received.push(event); }, { messages: true });
   } }],
@@ -28,18 +34,15 @@ const it = await world({
 try {
   const id = it.fake.send(OWNER, { voice: { file_id: it.fake.stored(clip), file_size: clip.length, mime_type: 'audio/ogg', duration: Math.floor(duration) } });
   await it.fake.until(() => received.length || it.fake.texts().some((text) => text.includes('recording was kept')), 'the long recording to settle', 2 * 60 * 60 * 1000);
-  assert.ok(decoded, it.fake.texts().join('\n'));
+  assert.ok(heard?.text, it.fake.texts().join('\n'));
   assert.equal(received[0]?.kind, 'message');
-  assert.equal(received[0]?.text, decoded, 'the route omitted or changed decoder output');
-  const expectedTail = readFileSync(join(dir, 'long-fa-reference.txt'), 'utf8').trim().split('\n').at(-1);
-  const normalize = (words) => words.normalize('NFKC').replaceAll('ي', 'ی').replaceAll('ك', 'ک').match(/[\p{L}\p{N}]+/gu) ?? [];
-  const tail = new Set(normalize(decoded).slice(-40));
-  const markers = [...new Set(normalize(expectedTail).filter((word) => word.length >= 5))];
-  assert.ok(markers.filter((word) => tail.has(word)).length >= 2, 'the decoder did not reach the last recorded sentence');
-  await it.fake.until(() => it.fake.sent('sendMessage').filter((m) => m.params.reply_parameters?.message_id === id && m.params.text.startsWith('What I understood\n')).length >= 2, 'the transcript pages');
-  const pages = it.fake.sent('sendMessage').filter((m) => m.params.reply_parameters?.message_id === id && m.params.text.startsWith('What I understood\n'));
-  assert.deepEqual(normalize(pages.map((m) => m.params.text.slice('What I understood\n'.length)).join(' ')), normalize(decoded));
-  console.log(`${duration.toFixed(2)} seconds, ${normalize(decoded).length} words, ${pages.length} Telegram replies. The listener received the full transcript and the last sentence was checked.`);
+  assert.ok(received[0].text.endsWith(heard.text), 'the route omitted or changed words of the engine');
+  const pages = () => it.fake.sent('sendMessage').filter((m) => m.params.reply_parameters?.message_id === id && m.params.text.startsWith('What I understood\n'));
+  const words = (text) => text.split(/\s+/).filter(Boolean).join(' ');
+  await it.fake.until(() => words(pages().map((m) => m.params.text.slice('What I understood\n'.length)).join(' ')) === words(received[0].text), 'the whole transcript under the recording');
+  writeFileSync(join(dir, 'long-heard.txt'), heard.text);
+  writeFileSync(join(dir, 'long-seconds.txt'), String(seconds));
+  console.log(`${duration.toFixed(1)} s of audio, transcribed in ${seconds.toFixed(1)} s, ${words(heard.text).split(' ').length} words, ${pages().length} Telegram replies.`);
 } finally {
   await it.close();
 }

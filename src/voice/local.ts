@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Home } from '../core/config.ts';
-import type { Transcribe } from '../core/inbound.ts';
+import type { Heard, Transcribe } from '../core/inbound.ts';
 import { privateDir } from '../core/paths.ts';
 
 const exec = promisify(execFile);
@@ -21,27 +21,62 @@ const PYTHON = '3.12';
 const TIMEOUT = 2 * 60 * 60 * 1000;
 
 // Model weights and tokenizer come from the same immutable revision.
-export const MODELS = {
-  turbo: 'mobiuslabsgmbh/faster-whisper-large-v3-turbo@0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf',
-  nava: 'Nimruz/Nava-ct2@f13b8604be2e0776b5015a4b8ccb3b6ea1dfa99c',
-};
-export const DEFAULT_MODEL = 'turbo';
+export const MODEL = 'mobiuslabsgmbh/faster-whisper-large-v3-turbo@0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf';
 
-// Imported by the benchmark too, so it measures the same decoder and settings.
+/*
+ * The words are always decoded as English. Asking the engine to also detect the language of every
+ * 30 second window makes it say what each one sounds like, from the work it has already done; `Watch`
+ * notes that and answers English. Both rely on how faster-whisper 1.2.1 is built, which is pinned.
+ * The benchmark imports this, so it measures the same decoder and settings.
+ */
 export const WORKER = String.raw`
 from faster_whisper import WhisperModel
 import json, sys
 
+class Watch:
+    def __init__(self, model):
+        self.model, self.windows = model, []
+
+    def __getattr__(self, name):
+        return getattr(self.model, name)
+
+    def detect_language(self, features):
+        token, probability = self.model.detect_language(features)[0][0]
+        self.windows.append([token[2:-2], round(probability, 3)])
+        return [[('<|en|>', 1.0)]]
+
 def load(model_path):
-    return WhisperModel(model_path, device='cpu', compute_type='int8', cpu_threads=4, local_files_only=True)
+    model = WhisperModel(model_path, device='cpu', compute_type='int8', cpu_threads=4, local_files_only=True)
+    model.model = Watch(model.model)
+    return model
 
 def transcribe(model, path):
-    segments, _ = model.transcribe(path, beam_size=5, vad_filter=True, task='transcribe')
-    return ' '.join(segment.text.strip() for segment in segments if segment.text.strip())
+    model.model.windows = []
+    segments, _ = model.transcribe(path, beam_size=5, vad_filter=True, task='transcribe', language='en', multilingual=True)
+    text = ' '.join(segment.text.strip() for segment in segments if segment.text.strip())
+    return {'text': text, 'windows': model.model.windows}
 
 if __name__ == '__main__':
     print(json.dumps(transcribe(load(sys.argv[1]), sys.argv[2])))
 `;
+
+/** What the worker prints: the words, and the language each window sounded like with how sure the engine was. */
+export interface Reading {
+  text: string;
+  windows: [language: string, probability: number][];
+}
+
+/**
+ * A window counts as another language when the engine is more sure than not of it. When every window
+ * does, the English words would be made up, so none are kept.
+ */
+export function understood({ text, windows }: Reading): Heard {
+  const others = windows.filter(([language, probability]) => language !== 'en' && probability > 0.5).map(([language]) => language);
+  if (!others.length) return { text };
+  const times = (language: string): number => others.filter((other) => other === language).length;
+  const language = others.reduce((most, next) => (times(next) > times(most) ? next : most));
+  return { text: others.length === windows.length ? '' : text, language };
+}
 
 export function supported(): boolean {
   return ['linux', 'darwin'].includes(process.platform) && ['x64', 'arm64'].includes(process.arch);
@@ -61,9 +96,9 @@ export function localSpeech(home: Home): Transcribe {
       timeout: TIMEOUT,
       maxBuffer: 8 * 1024 * 1024,
     });
-    const text: unknown = JSON.parse(stdout);
-    if (typeof text !== 'string') throw new Error('The local speech engine did not return text.');
-    return text;
+    const reading = JSON.parse(stdout) as Reading;
+    if (typeof reading?.text !== 'string' || !Array.isArray(reading.windows)) throw new Error('The local speech engine did not return text.');
+    return understood(reading);
   };
 }
 
@@ -96,7 +131,7 @@ export async function installLocalSpeech(home: Home): Promise<void> {
     await exec(uv, ['venv', '--clear', '--managed-python', '--python', PYTHON, join(dir, 'env')], { env, timeout: TIMEOUT });
     await exec(uv, ['pip', 'install', '--python', python(dir), ...ENGINE], { env, timeout: TIMEOUT });
     if (!existsSync(join(model, 'model.bin'))) {
-      const [repo, revision] = MODELS[DEFAULT_MODEL].split('@');
+      const [repo, revision] = MODEL.split('@');
       const download = `from huggingface_hub import snapshot_download\nimport sys\nsnapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], allow_patterns=['*.json', 'model.bin'])`;
       const staged = join(install, 'model');
       await exec(python(dir), ['-I', '-c', download, repo, revision, staged], { env, timeout: TIMEOUT });

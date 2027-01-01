@@ -34,13 +34,20 @@ export const HELP =
   'NudgeDeck brings questions from your AI tools here.\n' +
   'Tap the buttons under a question, then check your answers and send them. Reply to a question to add words or files to it.';
 
+/** The help, with what voice does when transcription is on. */
+const help = (ctx: Context): string =>
+  ctx.home.config().voice === 'local' ? `${HELP}\nA voice message in English is turned into text on your computer. Other languages are not transcribed.` : HELP;
+
 type Target =
   | { kind: 'reply'; replyId: number; card: number; version: number; text: string; to: number }
   | { kind: 'write'; card: number; version: number; question: string; text: string; to: number; order: number }
   | { kind: 'message'; source: string; text: string; to: number }
   | { kind: 'unavailable'; notice: string; text: string; to: number };
 
-/** What a recording said. Words in another language are left out, and the language is named instead. */
+/**
+ * What a recording said, in English. `language` is set when some or all of it sounded like another
+ * language; the text is empty when all of it did.
+ */
 export interface Heard {
   text: string;
   language?: string;
@@ -54,10 +61,17 @@ const VOICE_OFF = 'Voice transcription is not set up. The recording was kept.';
 const NO_SPEECH = 'No speech was understood. The recording was kept.';
 
 /** `code` is what the engine reports, such as "fa" or "de". */
-function otherLanguage(code: string): string {
+function languageName(code: string): string {
   const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
-  return `This sounds like ${name && name !== code ? name : 'a language other than English'}, and voice transcription is English only, so it was not turned into text. The recording was kept.`;
+  return name && name !== code ? name : 'another language';
 }
+
+const otherLanguage = (code: string): string =>
+  `This sounds like ${languageName(code)}. Voice transcription is English only, so it was not turned into text. The recording was kept.`;
+
+/** Goes with the words, so that neither the owner nor the tool takes them for what was said. */
+const partlyOther = (code: string): string =>
+  `[Part of this recording sounds like ${languageName(code)}. Voice transcription is English only, so words from that part may be wrong.]`;
 
 interface Download {
   /** When the message arrived; names the folders, so a resumed download fills the same ones. */
@@ -137,7 +151,7 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
 function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
   const moved = previous?.chatId !== who.chatId;
   // Ahead of what tools queued before the move, so a follow-up finds its question to reply to.
-  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`, { ahead: true, pairing: true });
+  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${help(ctx)}`, { ahead: true, pairing: true });
   if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId, pairing: true });
   enqueue(ctx, 'commands', { pairing: true });
   if (!moved) return;
@@ -298,7 +312,7 @@ export function take(ctx: Context, listeners: Listeners, messages: Message[], or
       const name = command[1].toLowerCase();
       const handler = listeners.command(name);
       if (handler) enqueueCommand(ctx, name, command[2] ?? '', at);
-      else say(ctx, name === 'start' || name === 'help' ? HELP : `There is no /${name} command here.`);
+      else say(ctx, name === 'start' || name === 'help' ? help(ctx) : `There is no /${name} command here.`);
       return;
     }
     const takers = listeners.messages();
@@ -405,8 +419,9 @@ export function inboundJobs(ctx: Context, listeners: Listeners, signal: AbortSig
               failed = true;
             }
             if (signal.aborted) throw new NetworkError('Voice transcription stopped with the service');
-            const text = heard?.text.trim();
+            let text = heard?.text.trim();
             if (text) {
+              if (heard!.language) text = `${partlyOther(heard!.language)}\n${text}`;
               transcripts.push({ message: file.message, text });
               // Treat the transcript as words, not as a command or a synthetic Telegram update.
               if (file.words) job.target.text = [job.target.text, file.words].filter(Boolean).join('\n');

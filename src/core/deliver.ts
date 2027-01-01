@@ -422,7 +422,8 @@ export function deliveryJobs(ctx: Context, active: (source: string) => boolean):
     const q = card?.data.questions?.[question];
     if (!card || !q || !chat || card.version !== version || card.status !== 'open') return;
     const source = label(card.data);
-    const formats = q.kind === 'text' ? 'A file or a voice message works too.' : 'A file works too.';
+    const voice = ctx.home.config().voice === 'local' ? 'an English voice message' : 'a voice message';
+    const formats = q.kind === 'text' ? `A file or ${voice} works too.` : 'A file works too.';
     const pages = paginate(`${source}\nWrite your answer to question ${question + 1}: ${q.label}\nReply to this message. ${formats}`, source);
     const sent = cardMessages(ctx, id, version, 'prompt').filter((m) => (JSON.parse(m.data) as { job: number }).job === work.id).length;
     let to = sent ? undefined : cardMessages(ctx, id, version).at(-1)?.message_id;
