@@ -104,7 +104,7 @@ export function confirmAction(ctx: Context, card: LoadedCard, index: number, rev
   }
   const resolved = resolve(card.data, card.picks, action);
   if (resolved.missing.length) return 'missing';
-  if (step === 'check' && resolved.danger) {
+  if (step === 'check' && resolved.dangers.length) {
     store(ctx, card, { ...card.picks, review: { ...review, step: 'danger' } });
     return 'review';
   }

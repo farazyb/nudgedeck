@@ -31,6 +31,8 @@ test('review names what is missing, uses a default and asks once more before a d
   await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Send'), 'Send to appear');
   it.fake.tap('Send');
   await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Yes, send'), 'the second question');
+  // It names the choice that is dangerous, not the button that sends: a rehearsal of the first release found it did.
+  assert.ok(it.fake.texts().some((t) => t.startsWith('“All of them” is marked as dangerous. Send it anyway?')), last());
   assert.equal(it.service.core.ctx.store.get<{ status: string }>('SELECT status FROM cards WHERE id=?', asked.question_id)!.status, 'open');
   it.fake.tap('Yes, send');
   await it.fake.until(() => it.fake.texts().some((t) => t.startsWith('Sent at')), 'the sent note');
