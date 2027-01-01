@@ -151,10 +151,10 @@ test('speech in another language is not passed on as English words', async (t) =
   const { it, events } = await listening(t);
   engine(it, readings.persian);
   const id = it.fake.send(OWNER, recording(it));
-  await it.fake.until(() => events.length > 0);
-  const message = it.fake.sent('sendMessage').find((m) => m.params.text.startsWith('This sounds like'));
-  assert.equal(message?.params.text, 'This sounds like Persian. Voice transcription is English only, so it was not turned into text. The recording was kept.');
-  assert.equal(message?.params.reply_parameters.message_id, id);
+  const said = () => it.fake.sent('sendMessage').find((m) => m.params.text.startsWith('This sounds like'));
+  await it.fake.until(() => events.length > 0 && said());
+  assert.equal(said()!.params.text, 'This sounds like Persian. Voice transcription is English only, so it was not turned into text. The recording was kept.');
+  assert.equal(said()!.params.reply_parameters.message_id, id);
   assert.deepEqual(echoes(it), []);
   const [event] = events as Extract<OwnerEvent, { kind: 'message' }>[];
   assert.equal(event.text, '');
