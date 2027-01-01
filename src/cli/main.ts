@@ -130,7 +130,7 @@ async function main(args: string[]): Promise<void> {
     return void process.stdout.write(`NudgeDeck ${argument === 'on' ? 'starts' : 'no longer starts'} at login.\n`);
   }
   const say = (text: string): void => void process.stdout.write(`${text}\n`);
-  if (command === 'update') return update(VERSION, say);
+  if (command === 'update') return await update(VERSION, say);
   // Run by "update" with the new version's files.
   if (command === 'after-update') return afterUpdate(home, VERSION, say);
 

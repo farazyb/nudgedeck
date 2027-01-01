@@ -55,18 +55,32 @@ const run = (command: string, args: string[]): void => {
   execFileSync(command, args, { stdio: 'pipe' });
 };
 
+type Launchctl = (args: string[]) => void;
+
+/** macOS answers "bootout" before the service has stopped, and refuses to load it again until it has. */
+export function loadAgent(domain: string, path: string, launchctl: Launchctl = (args) => run('launchctl', args)): void {
+  const service = `${domain}/${LABEL}`;
+  const answers = (args: string[]): boolean => {
+    try {
+      launchctl(args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  answers(['bootout', service]); // it fails when nothing was loaded
+  // "print" answers for as long as launchd holds the service; it kills one that has not stopped in 20 seconds.
+  const end = Date.now() + 30_000;
+  while (answers(['print', service]) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  launchctl(['bootstrap', domain, path]);
+}
+
 export function installAutostart(launch: Launch): void {
   const path = unitFile();
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, unitText(launch));
   if (process.platform === 'darwin') {
-    const domain = `gui/${process.getuid!()}`;
-    try {
-      run('launchctl', ['bootout', `${domain}/${LABEL}`]);
-    } catch {
-      /* it was not loaded */
-    }
-    run('launchctl', ['bootstrap', domain, path]);
+    loadAgent(`gui/${process.getuid!()}`, path);
   } else {
     run('systemctl', ['--user', 'daemon-reload']);
     run('systemctl', ['--user', 'enable', 'nudgedeck']);

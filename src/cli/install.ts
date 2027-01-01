@@ -1,6 +1,8 @@
 /* What the installed package does to itself: update, and remove everything it made. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { disconnect } from '../core/account.ts';
@@ -11,7 +13,8 @@ import { autostarts, installAutostart, removeAutostart } from './autostart.ts';
 import type { Prompt } from './prompt.ts';
 import { serviceStatus } from './service.ts';
 
-const PROJECT = 'github.com/farazyb/nudgedeck';
+/** Where new versions come from. NudgeDeck is not on npm, where anyone could take its name. */
+const RELEASES = 'https://github.com/farazyb/nudgedeck/releases';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** The installed command, which keeps Node's warnings about SQLite out of sight. */
 const BIN = join(ROOT, 'dist', 'cli', 'bin.js');
@@ -54,20 +57,44 @@ export const WHY_NOT_STARTED = process.platform === 'darwin'
   ? 'Look at service.log in NudgeDeck’s folder, or run "nudgedeck start" to see why.'
   : 'Run "journalctl --user -u nudgedeck" to see why.';
 
-type Run = (file: string, args: string[], options: { encoding?: 'utf8'; stdio: 'inherit' | ['ignore', 'pipe', 'pipe'] }) => unknown;
+type Run = (file: string, args: string[], options: { stdio: 'inherit' }) => unknown;
+type Get = (url: string, options: RequestInit) => Promise<Response>;
 
-export function update(version: string, say: (text: string) => void, prefix = installedPrefix(), run: Run = execFileSync): void {
-  if (!prefix) return say(`This copy runs from ${ROOT}, not from an npm install. Update that folder instead.`);
-  let published: { version?: string; 'repository.url'?: string };
+const OFFLINE = 'NudgeDeck could not reach its releases on GitHub. Check your connection and try again.';
+
+async function ask(get: Get, url: string, options: RequestInit = {}): Promise<Response> {
   try {
-    published = JSON.parse(run(npm(), ['view', 'nudgedeck', 'version', 'repository.url', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) as string) as typeof published;
+    return await get(url, { ...options, signal: AbortSignal.timeout(60_000) });
   } catch {
-    throw new Error('npm could not look up NudgeDeck. Check your connection and try again.');
+    throw new Error(OFFLINE);
   }
-  // A package of the same name that is not this project is never installed over it.
-  if (!published.version || !published['repository.url']?.includes(PROJECT)) throw new Error('npm’s "nudgedeck" package is not from this project. Nothing was changed.');
-  if (!newer(published.version, version)) return say(`NudgeDeck ${version} is the newest version.`);
-  run(npm(), ['install', '--global', '--prefix', prefix, `nudgedeck@${published.version}`], { stdio: 'inherit' });
+}
+
+async function download(get: Get, url: string): Promise<Buffer> {
+  const response = await ask(get, url);
+  if (!response.ok) throw new Error(OFFLINE);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+export async function update(version: string, say: (text: string) => void, prefix = installedPrefix(), run: Run = execFileSync, get: Get = fetch): Promise<void> {
+  if (!prefix) return say(`This copy runs from ${ROOT}, not from an npm install. Update that folder instead.`);
+  // GitHub sends "latest" on to the newest release's own page, whose address ends in its version.
+  const latest = await ask(get, `${RELEASES}/latest`, { redirect: 'manual' });
+  const next = /\/releases\/tag\/v(\d+\.\d+\.\d+)$/.exec(latest.headers.get('location') ?? '')?.[1];
+  if (!next) throw new Error(OFFLINE);
+  if (!newer(next, version)) return say(`NudgeDeck ${version} is the newest version.`);
+  const name = `nudgedeck-${next}.tgz`;
+  const sums = (await download(get, `${RELEASES}/download/v${next}/SHA256SUMS`)).toString();
+  const bytes = await download(get, `${RELEASES}/download/v${next}/${name}`);
+  const expected = sums.split('\n').map((line) => line.trim().split(/\s+\*?/)).find(([, file]) => file === name)?.[0];
+  if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error(`The download of NudgeDeck ${next} does not match its checksum. Nothing was changed.`);
+  const folder = mkdtempSync(join(tmpdir(), 'nudgedeck-update-'));
+  try {
+    writeFileSync(join(folder, name), bytes);
+    run(npm(), ['install', '--global', '--prefix', prefix, join(folder, name)], { stdio: 'inherit' });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
   // The rest runs as the new version, from the files just installed.
   run(process.execPath, [BIN, 'after-update'], { stdio: 'inherit' });
 }

@@ -3,10 +3,12 @@
 Your AI agents send you text, files and questions in Telegram, and you answer from your phone.
 
 ```sh
-npm install -g nudgedeck && nudgedeck setup
+npm install -g https://github.com/farazyb/nudgedeck/releases/download/v0.1.0/nudgedeck-0.1.0.tgz && nudgedeck setup
 ```
 
 Linux or macOS, Node.js 22.13 or newer. [Details and troubleshooting](#install).
+
+NudgeDeck is installed from its GitHub releases. It is not on npm: a package called `nudgedeck` in the npm registry is not from this project.
 
 NudgeDeck is a small service on your own computer. A coding agent, or any tool that speaks [MCP](https://modelcontextprotocol.io), sends through a Telegram bot that only you own. There is no shared server and no account to create with us.
 
@@ -24,7 +26,7 @@ You need:
 - Chrome, Chromium, Edge or Brave, to draw questions as pictures. Without one, setup offers to download a small Chromium; without any, questions arrive as plain text with the same buttons. The downloaded one cannot start on some Linux systems that block its sandbox: then install Chrome, Chromium, Edge or Brave on the system and run `nudgedeck setup` again.
 
 ```sh
-npm install -g nudgedeck
+npm install -g https://github.com/farazyb/nudgedeck/releases/download/v0.1.0/nudgedeck-0.1.0.tgz
 nudgedeck setup
 ```
 
@@ -60,7 +62,7 @@ On Linux this is a systemd user service (`nudgedeck`); see its log with `journal
 
 On macOS it is a LaunchAgent (`dev.nudgedeck`); its log is `service.log` in NudgeDeck's folder.
 
-Change your mind with `nudgedeck autostart on` or `off`. The entry names the Node.js it was set up with, so after changing Node versions, run `npm install -g nudgedeck` and `nudgedeck setup` again.
+Change your mind with `nudgedeck autostart on` or `off`. The entry names the Node.js it was set up with, so after changing Node versions, run the [install commands](#install) again.
 
 ## Connect your tools
 
@@ -142,7 +144,7 @@ Moving a bot both ways was checked against real Telegram. A file larger than the
 nudgedeck update
 ```
 
-It installs the newest version from npm, updates the Claude Code plugin and restarts the service. If you already have the newest version, it says so and changes nothing.
+It downloads the newest release from this project's GitHub, checks it against that release's checksums, installs it, updates the Claude Code plugin and restarts the service. If you already have the newest version, it says so and changes nothing.
 
 ## Uninstall
 
@@ -172,7 +174,7 @@ After you confirm, it removes the start-at-login entry, the Claude Code plugin a
 
 ## Privacy and safety
 
-- **What leaves your computer:** the messages, questions and files your tools send go to Telegram, and your answers come back from it. NudgeDeck has no server of its own and collects nothing. npm and, if you accept the download, Google's browser download see an ordinary download.
+- **What leaves your computer:** the messages, questions and files your tools send go to Telegram, and your answers come back from it. NudgeDeck has no server of its own and collects nothing. GitHub, the npm registry (for the libraries NudgeDeck uses) and, if you accept the download, Google's browser download see an ordinary download.
 - The token, keys and state are kept in one folder only your user account can read: `~/.config/nudgedeck` on Linux, `~/Library/Application Support/nudgedeck` on macOS. `NUDGEDECK_HOME` moves it. Programs running under your own account can read it.
 - The local address listens on your computer only and needs the key of a tool. Web pages in a browser are refused.
 - What a tool puts in a question is drawn with scripts off and no access to the network or your files.
@@ -209,7 +211,7 @@ sha256sum -c SHA256SUMS        # macOS: shasum -a 256 -c SHA256SUMS
 npm install -g ./nudgedeck-0.1.0.tgz
 ```
 
-npm checks the integrity of what it downloads from its registry by itself.
+`nudgedeck update` makes the same check by itself.
 
 ## Not yet tried
 
@@ -218,9 +220,9 @@ Version 0.1.0 has automated tests on Linux and macOS, and a smaller set of check
 - Codex with a signed-in account and real Telegram.
 - With a signed-in Claude Code: its questions, refusing a request, **Always allow**, the installed plugin and auto mode.
 - A file over 50 MB through real Telegram.
-- A dangerous choice, a written answer and moving the owner on a phone.
+- Moving the bot to another Telegram account.
 - The Infinitary bridge's answers, thread replies and file transfers against a real Infinitary.
-- A restart of a real Mac.
+- A restart of a real computer: the automated tests restart a Linux container and reload the macOS login service.
 
 ## Known limit
 
