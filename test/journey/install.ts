@@ -147,6 +147,8 @@ async function fresh(fake: FakeTelegram): Promise<void> {
     [/when you log in\? \[Y\/n\]/, () => 'y'],
   ]);
   assert.match(screen, /@sams_nudge_bot now answers only Sam\./);
+  // A computer with no browser downloads one, with nothing else installed to unpack it.
+  assert.doesNotMatch(screen, /The download failed/);
   assert.match(screen, /NudgeDeck is installed for Claude Code\./);
   assert.match(screen, /In Codex, open \/hooks/);
   assert.match(screen, /NudgeDeck is running and starts at login\./);
@@ -162,8 +164,9 @@ async function fresh(fake: FakeTelegram): Promise<void> {
   const client = await agentSends(fake, 'Hello from a clean install');
   const asked = await client.callTool({ name: 'ask', arguments: { project: 'journey', title: 'Ship it?', options: ['Yes', 'No'], wait_seconds: 0 } }, { timeout: 60_000 });
   const { question_id } = JSON.parse((asked.content as { text: string }[])[0].text) as { question_id: number };
-  for (const label of ['A · Yes', 'Review and send', 'Send']) {
-    await fake.until(() => fake.buttons().some((button) => button.text === label), `the ${label} button`, 60_000);
+  // Text cards number their buttons, drawn ones do not.
+  for (const label of [/A · Yes$/, /^Review and send$/, /^Send$/]) {
+    await fake.until(() => fake.buttons().some((button) => label.test(button.text)), `the ${label} button`, 60_000);
     fake.tap(label);
   }
   const answer = await client.callTool({ name: 'collect', arguments: { question_id, wait_seconds: 30 } }, { timeout: 60_000 });
