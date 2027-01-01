@@ -53,21 +53,22 @@ export const WHY_NOT_STARTED = process.platform === 'darwin'
   ? 'Look at service.log in NudgeDeck’s folder, or run "nudgedeck start" to see why.'
   : 'Run "journalctl --user -u nudgedeck" to see why.';
 
-export function update(version: string, say: (text: string) => void): void {
-  const prefix = installedPrefix();
+type Run = (file: string, args: string[], options: { encoding?: 'utf8'; stdio: 'inherit' | ['ignore', 'pipe', 'pipe'] }) => unknown;
+
+export function update(version: string, say: (text: string) => void, prefix = installedPrefix(), run: Run = execFileSync): void {
   if (!prefix) return say(`This copy runs from ${ROOT}, not from an npm install. Update that folder instead.`);
   let published: { version?: string; 'repository.url'?: string };
   try {
-    published = JSON.parse(execFileSync(npm(), ['view', 'nudgedeck', 'version', 'repository.url', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) as typeof published;
+    published = JSON.parse(run(npm(), ['view', 'nudgedeck', 'version', 'repository.url', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) as string) as typeof published;
   } catch {
     throw new Error('npm could not look up NudgeDeck. Check your connection and try again.');
   }
   // A package of the same name that is not this project is never installed over it.
   if (!published.version || !published['repository.url']?.includes(PROJECT)) throw new Error('npm’s "nudgedeck" package is not from this project. Nothing was changed.');
   if (!newer(published.version, version)) return say(`NudgeDeck ${version} is the newest version.`);
-  execFileSync(npm(), ['install', '--global', '--prefix', prefix, `nudgedeck@${published.version}`], { stdio: 'inherit' });
+  run(npm(), ['install', '--global', '--prefix', prefix, `nudgedeck@${published.version}`], { stdio: 'inherit' });
   // The rest runs as the new version, from the files just installed.
-  execFileSync(process.execPath, [MAIN, 'after-update'], { stdio: 'inherit' });
+  run(process.execPath, [MAIN, 'after-update'], { stdio: 'inherit' });
 }
 
 /** Brings what setup made up to the version now installed. */

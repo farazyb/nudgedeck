@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { startsHome, unitText } from '../src/cli/autostart.ts';
-import { installedPrefix, newer } from '../src/cli/install.ts';
+import { installedPrefix, newer, update } from '../src/cli/install.ts';
 import { Home } from '../src/core/config.ts';
 import { installCodex } from '../src/hooks/setup.ts';
 
@@ -77,4 +77,41 @@ test('update installs only a newer version, into the npm folder this copy came f
 test('the Claude Code plugin carries the package’s version, which is how Claude Code sees an update', () => {
   const version = (path: string): string => (JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')) as { version: string }).version;
   assert.equal(version('../plugins/claude-code/.claude-plugin/plugin.json'), version('../package.json'));
+});
+
+/** `npm view <name> version repository.url --json`, in the shape real npm prints it. */
+const viewed = (version: string, repository: string): string => JSON.stringify({ version, 'repository.url': `git+https://github.com/${repository}.git` }, null, 2);
+
+function updating(answer: string, prefix: string | undefined) {
+  const installs: string[][] = [];
+  const said: string[] = [];
+  const run = (_file: string, args: string[]): string | undefined => {
+    if (args[0] === 'view') return answer;
+    installs.push(args);
+  };
+  return { installs, said, go: () => update('0.1.0', (text) => said.push(text), prefix, run) };
+}
+
+// The intent kept from the unpublished builds: nothing installs someone else's package under this name.
+test('update installs the newer version only when npm’s package is this project’s', () => {
+  const theirs = updating(viewed('9.0.0', 'someone/nudgedeck'), '/npm');
+  assert.throws(theirs.go, /not from this project/);
+  assert.deepEqual(theirs.installs, []);
+
+  const ours = updating(viewed('0.2.0', 'farazyb/nudgedeck'), '/npm');
+  ours.go();
+  assert.deepEqual(ours.installs[0], ['install', '--global', '--prefix', '/npm', 'nudgedeck@0.2.0']);
+  assert.equal(ours.installs[1].at(-1), 'after-update');
+
+  const same = updating(viewed('0.1.0', 'farazyb/nudgedeck'), '/npm');
+  same.go();
+  assert.deepEqual(same.installs, []);
+  assert.deepEqual(same.said, ['NudgeDeck 0.1.0 is the newest version.']);
+});
+
+test('update leaves a copy run from a folder alone', () => {
+  const folder = updating(viewed('0.2.0', 'farazyb/nudgedeck'), undefined);
+  folder.go();
+  assert.deepEqual(folder.installs, []);
+  assert.match(folder.said[0], /not from an npm install/);
 });
