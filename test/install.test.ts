@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { startsHome, unitText } from '../src/cli/autostart.ts';
+import { loadAgent, startsHome, unitText } from '../src/cli/autostart.ts';
 import { installedPrefix, newer, update } from '../src/cli/install.ts';
 import { Home } from '../src/core/config.ts';
 import { installCodex } from '../src/hooks/setup.ts';
@@ -63,6 +63,27 @@ test('a start-up entry belongs only to the copy it starts', () => {
     // One written without NUDGEDECK_HOME starts the default copy, not a moved one.
     assert.equal(startsHome(unitText({ node: '/n', main: '/m' }, platform), '/data/a', platform), false, platform);
   }
+});
+
+// Intent: update restarts the service. A macOS runner answered this way: "bootout" returned while the
+// old service was still stopping, and "bootstrap" then failed with the error below.
+test('macOS loads the start-up entry again only once the old service is gone', () => {
+  let loaded = true;
+  let looksLeft = Infinity;
+  const done: string[] = [];
+  loadAgent('gui/501', '/a/dev.nudgedeck.plist', ([verb, ...rest]) => {
+    if (verb === 'bootout') looksLeft = 3;
+    if (verb === 'print') {
+      looksLeft -= 1;
+      loaded = looksLeft > 0;
+      if (!loaded) throw new Error('Could not find service');
+    }
+    if (verb === 'bootstrap') {
+      if (loaded) throw new Error('Bootstrap failed: 5: Input/output error');
+      done.push([verb, ...rest].join(' '));
+    }
+  });
+  assert.deepEqual(done, ['bootstrap gui/501 /a/dev.nudgedeck.plist']);
 });
 
 test('update installs only a newer version, into the npm folder this copy came from', () => {
