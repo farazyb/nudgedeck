@@ -1,5 +1,6 @@
 """Measures the local speech engine on public English audio. Run through voice-benchmark.mjs."""
 import csv
+import html
 from importlib.metadata import version
 import io
 import json
@@ -10,7 +11,6 @@ import tarfile
 import time
 import unicodedata
 from urllib.request import urlopen
-from xml.etree import ElementTree
 import zipfile
 
 import av
@@ -109,9 +109,11 @@ def long_recording():
     """One whole talk of more than ten minutes, and what is said in it."""
     folder = acl_folder()
     target = ROOT / 'long.ogg'
-    tree = ElementTree.parse(folder / 'text' / 'xml' / 'ACL.6060.eval.en-xx.en.xml')
-    doc = next(d for d in tree.iter('doc') if d.get('docid') == LONG_TALK)
-    (ROOT / 'long-reference.txt').write_text('\n'.join(s.text.strip() for s in doc.iter('seg')), encoding='utf8')
+    # Read as text: the published XML is not well formed.
+    xml = (folder / 'text' / 'xml' / 'ACL.6060.eval.en-xx.en.xml').read_text(encoding='utf8')
+    doc = re.search(f'<doc docid="{re.escape(LONG_TALK)}".*?</doc>', xml, re.S).group()
+    sentences = [html.unescape(s).strip() for s in re.findall(r'<seg id="\d+">(.*?)</seg>', doc, re.S)]
+    (ROOT / 'long-reference.txt').write_text('\n'.join(sentences), encoding='utf8')
     seconds = opus(folder / 'full_wavs' / f'{LONG_TALK}.wav', target)
     assert seconds > 600
     (ROOT / 'long-duration.txt').write_text(str(seconds), encoding='utf8')
