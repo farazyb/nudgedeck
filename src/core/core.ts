@@ -4,7 +4,7 @@ import { loadCard, newSignal, view, label, type Context, type Renderer } from '.
 import { deliveryFailed, deliveryJobs, markReturned } from './deliver.ts';
 import type { Delivery, Extension, Host, OwnerEvent, Route, Running } from './extension.ts';
 import { dropPartialDownloads, dropPictures, dropUnheld, keepPictures, sendFiles } from './files.ts';
-import { commandList, handleUpdate, inboundJobs, take, type Listeners } from './inbound.ts';
+import { commandList, handleUpdate, inboundJobs, take, type Listeners, type Transcribe } from './inbound.ts';
 import type { CardSpec, CardView } from './model.ts';
 import { botId } from './account.ts';
 import { createHash } from 'node:crypto';
@@ -25,6 +25,7 @@ export interface CoreOptions {
   extensions?: Extension[];
   /** The temporary bot listener may send pairing messages but must not consume service work. */
   pairingOnly?: boolean;
+  transcribe?: Transcribe;
   log?: Log;
   now?: () => number;
   /** How long one request for updates waits. */
@@ -116,7 +117,9 @@ export class Core {
       runLane(this.ctx, 'chat', { ...deliveryJobs(this.ctx, active), ...commandList(this.ctx, listeners) }, ready, failed, this.options.pairingOnly),
     );
     if (!this.options.pairingOnly) {
-      this.running.push(runLane(this.ctx, 'downloads', inboundJobs(this.ctx, listeners), ready, failed));
+      const inbound = inboundJobs(this.ctx, listeners, this.abort.signal, this.options.transcribe);
+      // Speech has a lane of its own, so minutes of transcription do not hold up other files and commands.
+      this.running.push(runLane(this.ctx, 'downloads', inbound, ready, failed), runLane(this.ctx, 'speech', inbound, ready, failed));
       if (this.commands.size || this.ctx.store.get("SELECT 1 FROM meta WHERE key LIKE 'owner-extension:%'")) enqueue(this.ctx, 'commands', {}, { once: true });
       this.flushAlbums(listeners, 0);
       this.loops.push(this.dispatch());

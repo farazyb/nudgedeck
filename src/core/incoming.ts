@@ -8,6 +8,7 @@ export interface Attachment {
   message: number;
   name: string;
   size?: number;
+  voice?: true;
   /** The words of the message that carried it. */
   words: string;
 }
@@ -41,7 +42,7 @@ export function attachment(message: Message): Attachment | undefined {
   if (photo) return named(photo, 'photo', '.jpg');
   if (message.video) return named(message.video, 'video', '.mp4');
   if (message.audio) return named(message.audio, 'audio', '.mp3');
-  if (message.voice) return named(message.voice, 'voice', '.ogg');
+  if (message.voice) return { ...named(message.voice, 'voice', '.ogg'), voice: true };
   if (message.video_note) return named(message.video_note, 'video-note', '.mp4');
   if (message.sticker) return named(message.sticker, 'sticker', '.webp');
   return undefined;

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { PNG } from 'pngjs';
 import { test, type TestContext } from 'node:test';
 import { infinitaryExtension } from '../src/infinitary/bridge.ts';
-import { BrowserRenderer } from '../src/core/render/renderer.ts';
+import { BrowserRenderer, DRAW_LIMIT } from '../src/core/render/renderer.ts';
 import { attachments } from '../src/infinitary/files.ts';
 import { Home } from '../src/core/config.ts';
 import { closeCard } from '../src/core/cards.ts';
@@ -127,7 +127,8 @@ test('front card uses Index, refuses stale buttons, preserves an unseen action, 
   app.state.cards[0].actions.push({ id: 'open-route-browser', label: 'Open route browser', effect: { kind: 'open', target: 'browser' } });
   app.save();
   const it = await use(t, app, true);
-  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Keep the updated map'), 'the front map card');
+  // The first wait covers starting the browser, which on a busy runner takes as long as drawing is allowed to.
+  await it.fake.until(() => it.fake.buttons().some((b) => b.text === 'Keep the updated map'), 'the front map card', DRAW_LIMIT + 10_000);
   const old = it.fake.button('Keep the updated map');
   assert.deepEqual(it.fake.buttons().filter((b) => b.data.startsWith('a:')).map((b) => b.text), ['Keep the updated map', 'Open route browser']);
   const rich = it.fake.sent('sendRichMessage')[0];

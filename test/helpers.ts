@@ -91,7 +91,7 @@ export async function world(options: ServiceOptions & { paired?: boolean } = {})
  * so any question without an answer in `answers` gets "n": a test installs nothing.
  */
 export async function answerSetup(fake: FakeTelegram, screen: () => string, write: (text: string) => void, answers: [question: string, answer: string][]): Promise<void> {
-  const asked = /Download a small Chromium[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\?|Connect your Infinitary cards[^?]*\?|Start NudgeDeck automatically when you log in\?/;
+  const asked = /Download a small Chromium[^?]*\?|Download the local speech engine[^?]*\?|Install the NudgeDeck [^?]*\?|Use Telegram’s local Bot API server\?|Connect your Infinitary cards[^?]*\?|Start NudgeDeck automatically when you log in\?/;
   for (let seen = 0; ;) {
     await fake.until(() => asked.test(screen().slice(seen)), 'the next setup question');
     const next = asked.exec(screen().slice(seen))!;

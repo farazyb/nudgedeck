@@ -12,6 +12,7 @@ import { BrowserRenderer } from '../core/render/renderer.ts';
 import { Store } from '../core/store.ts';
 import { Telegram, TelegramError } from '../core/telegram.ts';
 import { botApi } from './local-api.ts';
+import { installLocalSpeech, localSpeech, supported } from '../voice/local.ts';
 import type { Prompt } from './prompt.ts';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -161,6 +162,25 @@ export async function chooseBrowser(prompt: Prompt, home: Home): Promise<void> {
     home.saveConfig({ browserPath: undefined });
   }
   prompt.say('Cards will arrive as plain text, with the same buttons.');
+}
+
+export async function chooseSpeech(prompt: Prompt, home: Home): Promise<void> {
+  if (!supported()) return;
+  prompt.say('Voice messages pass through Telegram. NudgeDeck can turn English speech into text on this computer without sending it to a speech provider. Other languages are not transcribed.');
+  prompt.say('The transcript is shown in this chat and passed to the same destination as typed text. The original recording is kept.');
+  if (home.config().voice === 'local') {
+    if (!(await prompt.yes('Keep English voice transcription on?', true))) home.saveConfig({ voice: undefined });
+    return;
+  }
+  if (!(await prompt.yes('Download the local speech engine and model (about 2 GB) and turn on English transcription?', false))) return;
+  try {
+    prompt.say('Downloading local speech. This can take several minutes.');
+    await installLocalSpeech(home);
+    home.saveConfig({ voice: 'local' });
+    prompt.say('English voice transcription is on.');
+  } catch {
+    prompt.say('Local speech could not be installed. Voice transcription is off. Run "nudgedeck setup" to try again.');
+  }
 }
 
 export function connectHelp(home: Home): string {

@@ -82,6 +82,41 @@ An MCP connection can answer a question the tool chooses to ask, but it does not
 - Reply to a question to say something about it, with or without files. A tool that is waiting gets it at once, otherwise when it next collects, and can write back under the question.
 - A replaced or closed question can no longer be answered.
 
+## Voice messages
+
+**Voice transcription is English only.** Speech in another language is not turned into text. Typed
+messages and questions in any language work as before, Persian included.
+
+On Linux and macOS (x64 or arm64), `nudgedeck setup` offers local transcription. It asks before
+downloading the speech engine and model, about 2 GB. You do not need a separate Python or FFmpeg
+installation, an account, or an API key. Run setup again to turn transcription off. Ordinary audio
+files are still just files.
+
+Send a Telegram voice message on its own for a connected tool that takes new messages, or reply to a
+card or to a free-text answer prompt. NudgeDeck replies under your recording with **What I
+understood** and passes on the full transcript as text. A free-text answer remains a draft until you
+tap to send it. Voice never runs bot commands, selects choices, presses buttons, or approves anything, so a
+write-in beside choices has to be typed.
+
+Telegram receives the original message and the transcript shown in chat. Speech recognition happens
+on your computer, not at an online speech provider. A successful transcript follows the same route as
+your typed words. NudgeDeck keeps each recording it downloads in its private received-files folder. If speech is
+off, fails, or produces no text, the bot tells you and handles the recording as an ordinary
+attachment. If no tool takes new messages, nothing goes to a tool. No audio or transcript is used to
+train a model by NudgeDeck.
+
+The engine listens to what language each 30 seconds of speech sounds like:
+
+- When all of it sounds like another language, no words are made up: the bot says which language it
+  heard, and passes the recording on as a file.
+- When only part of it does, the words are passed on with a warning at their top.
+- A few words or a short passage of another language inside English speech may go unnoticed, and
+  come out as wrong or invented English.
+
+Read the transcript before you rely on it, especially names and technical terms. A long recording can
+take several minutes, and what you type meanwhile can arrive first. Telegram's file size limits still
+apply.
+
 ## Optional: Infinitary
 
 On Linux and macOS, setup offers this connection only if it finds `infinitary-axi` on your `PATH`. In Infinitary, turn on **Infinitary command** under **Settings → Integrations**. Start or restart NudgeDeck from your own terminal or with your login service, never from an Infinitary task. NudgeDeck does not read Infinitary’s private data or work around its owner-command refusal. The Windows version of Infinitary does not provide this launcher.
@@ -99,7 +134,7 @@ The bridge uses the published [owner command](https://github.com/infinitary-labs
 
 ## Files
 
-Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files.
+Files go both ways as documents, unchanged. A Telegram bot can send files up to 50 MB and receive files up to 20 MB; you are told when one is too large. Files you send are saved in NudgeDeck's folder. If you connect Infinitary, the bridge reads their bytes to verify and relay them. NudgeDeck never runs or installs those files. Only voice messages are decoded, and only if you enable transcription.
 
 ### Optional local Telegram Bot API server
 
@@ -171,6 +206,45 @@ npm run check
 ```
 
 See [AGENTS.md](AGENTS.md).
+
+## Voice accuracy and speed
+
+These are sample results for Whisper large-v3-turbo on public English audio, not a promise for your
+voice, microphone or words. A word error is a word missing, added or changed, as a share of the words
+actually said.
+
+| English audio | Words wrong | Audio | Time to transcribe |
+| --- | ---: | ---: | ---: |
+| 100 read sentences ([FLEURS](https://huggingface.co/datasets/google/fleurs)) | 4.5% (94 / 2,100) | 16:00 | 14:17 |
+| 104 sentences from technical conference talks ([ACL 60/60](https://aclanthology.org/2023.iwslt-1.2/)) | 13.8% (261 / 1,898) | 13:10 | 14:32 |
+| All 204 clips | 8.9% (355 / 3,998) | 29:10 | 28:49 |
+| One whole talk, sent as a single voice message | 11.8% (207 / 1,762) | 12:03 | 5:13 |
+
+**Technical speech misses more than one word in ten.** Of the technical terms the talks mark, 214 of
+266 came out exactly (80%). Names suffer most. The count is strict: it ignores capitals and
+punctuation, but "1.5" for "one point five" or "finetuning" for "fine-tuning" counts as an error.
+
+A short message takes about 10 seconds, most of it loading the model. The long one ran at a bit over
+twice real time.
+
+Language was checked on the same run: none of the 204 English clips was taken for another language,
+and all 50 clips in Persian, German, Spanish, Turkish and Arabic (10 each) were noticed.
+
+Measured on Linux on a laptop with an Intel Core i7-1065G7, four CPU threads, int8, faster-whisper
+1.2.1, CTranslate2 4.9.5 and PyAV 16.1.0. Clip times exclude loading the model; the long recording's
+includes it.
+
+### Measuring it again
+
+The benchmark downloads the speech engine, the model and both datasets, several gigabytes in all, and
+takes over an hour on a CPU. Use an empty disposable directory, not your NudgeDeck configuration
+directory. It saves each clip as it goes, so running it again carries on.
+
+```sh
+node --experimental-strip-types scripts/voice-benchmark.mjs /path/to/disposable-voice-lab
+node --experimental-strip-types scripts/check-long-voice.mjs /path/to/disposable-voice-lab
+node --experimental-strip-types scripts/voice-benchmark.mjs /path/to/disposable-voice-lab summary
+```
 
 ## License
 

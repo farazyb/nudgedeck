@@ -15,7 +15,7 @@ export interface CardRef {
 export function say(
   ctx: Context,
   text: string,
-  options: { head?: string; replyTo?: number; origin?: Origin; card?: CardRef; requireAnchor?: boolean; ahead?: boolean; pairing?: boolean; ownerSession?: number; ownerSource?: string } = {},
+  options: { head?: string; replyTo?: number; replyOnEveryPart?: boolean; origin?: Origin; card?: CardRef; requireAnchor?: boolean; ahead?: boolean; pairing?: boolean; ownerSession?: number; ownerSource?: string } = {},
 ): number[] {
   const { head, origin, card, ahead } = options;
   return ctx.store.tx(() =>
@@ -32,7 +32,8 @@ export function say(
           ownerSession: options.ownerSession,
           ownerSource: options.ownerSource,
           pairing: options.pairing,
-          ...(i === 0 ? { first: true, replyTo: options.replyTo } : {}),
+          ...(i === 0 ? { first: true } : {}),
+          ...(i === 0 || options.replyOnEveryPart ? { replyTo: options.replyTo } : {}),
         },
         { ahead },
       ),
