@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { Answer, CardSpec } from '../core/model.ts';
 import { redact } from '../core/redact.ts';
+import { allowWords } from './rules.ts';
 
 export const WAIT_SECONDS = 3600;
 export const HOOK_PATH = '/native-hook';
@@ -71,10 +72,14 @@ export function nativeCard(agent: Agent, event: Record<string, unknown>): Native
   }
   // These tools require special updated input. Don't send an approval we cannot encode.
   if (agent === 'claude-code' && ['ExitPlanMode', 'Monitor'].includes(name)) return;
-  const suggestions = agent === 'claude-code' && Array.isArray(event.permission_suggestions) ? event.permission_suggestions.map(record).filter((entry) =>
-    entry?.type === 'addRules' && entry.behavior === 'allow' && ['localSettings', 'projectSettings', 'userSettings'].includes(String(entry.destination)) &&
-    Array.isArray(entry.rules) && entry.rules.length && entry.rules.every((rule: unknown) => typeof record(rule)?.toolName === 'string'),
-  ) : [];
+  // Only what can be said in words is offered, so a tap never saves something the card did not show.
+  const suggestions = (agent === 'claude-code' && Array.isArray(event.permission_suggestions) ? event.permission_suggestions.map(record) : []).flatMap((entry) => {
+    const allows = allowWords(entry, escape);
+    return entry && allows ? [{ entry, allows }] : [];
+  });
+  const always = (i: number): string => suggestions.length === 1 ? 'Always allow' : `Always allow: choice ${i + 1}`;
+  // The card highlights its first bold words; among several choices that would favor one, so those are quoted.
+  const named = (i: number): string => suggestions.length === 1 ? `<strong>${always(i)}</strong>` : `“${always(i)}”`;
   const args = record(input);
   const description = typeof args?.description === 'string' ? `<p>${escape(args.description)}</p>` : '';
   const command = name === 'Bash' && typeof args?.command === 'string' ? args.command : undefined;
@@ -88,11 +93,11 @@ export function nativeCard(agent: Agent, event: Record<string, unknown>): Native
   return {
     spec: {
       origin, title: command === undefined ? `Permission to use ${redact(name)}` : 'Allow this command?',
-      body: `${description}${code}${details}${where}${suggestions.map((entry, i) =>
-        `<p>Always allow: suggestion ${i + 1}</p><pre>${escape(JSON.stringify(entry, null, 2))}</pre>`).join('')}`,
+      body: `${description}${code}${details}${where}${suggestions.map(({ allows }, i) =>
+        `<p>${named(i)} lets Claude Code do this without asking again:</p>${allows}`).join('')}`,
       actions: [
         { id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' },
-        ...suggestions.map((_, i) => ({ id: `rule-${i}`, label: suggestions.length === 1 ? 'Always allow' : `Always allow: suggestion ${i + 1}`, danger: true })),
+        ...suggestions.map((_, i) => ({ id: `rule-${i}`, label: always(i), danger: true })),
       ],
     },
     decide(answer) {
@@ -100,7 +105,7 @@ export function nativeCard(agent: Agent, event: Record<string, unknown>): Native
       if (answer.action === 'deny') return decision({ behavior: 'deny', message: 'Denied by the owner in Telegram.' });
       const match = /^rule-(0|[1-9]\d*)$/.exec(answer.action);
       const rule = match && suggestions[Number(match[1])];
-      if (rule) return decision({ behavior: 'allow', updatedPermissions: [rule] });
+      if (rule) return decision({ behavior: 'allow', updatedPermissions: [rule.entry] });
     },
   };
 }
