@@ -205,29 +205,44 @@ npm run check
 
 See [AGENTS.md](AGENTS.md).
 
-## Reproducing the voice benchmark
+## Voice accuracy and speed
 
-The benchmark downloads pinned public models, the [FLEURS Persian test split](https://huggingface.co/datasets/google/fleurs), and sample recordings from the [Perle Persian–English benchmark](https://huggingface.co/datasets/Perle-ai/ASR_Code_Switch). It requires consent to download several gigabytes and can take over an hour on CPU. Use an empty disposable directory, not your NudgeDeck configuration directory.
+These are sample results for Whisper large-v3-turbo on public English audio, not a promise for your
+voice, microphone or words. A word error is a word missing, added or changed, as a share of the words
+actually said.
+
+| English audio | Words wrong | Audio | Time to transcribe |
+| --- | ---: | ---: | ---: |
+| 100 read sentences ([FLEURS](https://huggingface.co/datasets/google/fleurs)) | 4.5% (94 / 2,100) | 16:00 | 14:17 |
+| 104 sentences from technical conference talks ([ACL 60/60](https://aclanthology.org/2023.iwslt-1.2/)) | 13.8% (261 / 1,898) | 13:10 | 14:32 |
+| All 204 clips | 8.9% (355 / 3,998) | 29:10 | 28:49 |
+| One whole talk, sent as a single voice message | 11.8% (207 / 1,762) | 12:03 | 5:13 |
+
+**Technical speech misses more than one word in ten.** Of the technical terms the talks mark, 214 of
+266 came out exactly (80%). Names suffer most. The count is strict: it ignores capitals and
+punctuation, but "1.5" for "one point five" or "finetuning" for "fine-tuning" counts as an error.
+
+A short message takes about 10 seconds, most of it loading the model. The long one ran at a bit over
+twice real time.
+
+Language was checked on the same run: none of the 204 English clips was taken for another language,
+and all 50 clips in Persian, German, Spanish, Turkish and Arabic (10 each) were noticed.
+
+Measured on Linux on a laptop with an Intel Core i7-1065G7, four CPU threads, int8, faster-whisper
+1.2.1, CTranslate2 4.9.5 and PyAV 16.1.0. Clip times exclude loading the model; the long recording's
+includes it.
+
+### Measuring it again
+
+The benchmark downloads the speech engine, the model and both datasets, several gigabytes in all, and
+takes over an hour on a CPU. Use an empty disposable directory, not your NudgeDeck configuration
+directory. It saves each clip as it goes, so running it again carries on.
 
 ```sh
 node --experimental-strip-types scripts/voice-benchmark.mjs /path/to/disposable-voice-lab
 node --experimental-strip-types scripts/check-long-voice.mjs /path/to/disposable-voice-lab
+node --experimental-strip-types scripts/voice-benchmark.mjs /path/to/disposable-voice-lab summary
 ```
-
-The comparison uses identical CPU decoding settings for both models. It measures word error rate (insertions, deletions and substitutions divided by reference word count) on 100 distinct FLEURS Persian sentences and 20 mixed-language clips. The mixed-language check also measures edits to Latin words separately, so a transliteration into Persian does not count as an exact English term. The long-recording check sends one recording assembled from public test clips through the real service against a local Telegram stand-in and checks that the full decoder output reaches the message listener and appears in Telegram replies.
-
-### Measured results
-
-These runs used Linux on a four-core Intel Core i7-1065G7, with CPU int8 inference, faster-whisper 1.2.1, CTranslate2 4.9.5 and PyAV 16.1.0. Inference times exclude model loading and downloads.
-
-| Model | Persian word error (100 clips) | Persian inference time (26:21 audio) | Mixed word error (20 clips) | Mixed Latin-word error |
-| --- | ---: | ---: | ---: | ---: |
-| Whisper large-v3-turbo | 20.1% (518 / 2,581) | 49:23 | 35.3% (115 / 326) | 68.9% (62 / 90) |
-| Nava, Persian-tuned | 12.3% (317 / 2,581) | 30:39 | 37.1% (121 / 326) | 100% (90 / 90) |
-
-Neither model reached 10% word error on Persian. Nava was better and faster on Persian alone; turbo was better at retaining English in mixed speech, though it still missed many Latin words. The Latin-word metric counts edits rather than distinct wrong terms, and includes transliteration as an error. These are sample results, not accuracy guarantees for dictation.
-
-A separate test assembled 37 recorded sentences into one 10:12 Ogg voice message. With large-v3-turbo, the service passed all 974 decoded words to the message listener, checked that decoding reached the last sentence, and showed the transcript in two replies beneath the recording in the Telegram stand-in. This checks delivery, not the accuracy of all 974 words.
 
 ## License
 
