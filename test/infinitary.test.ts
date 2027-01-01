@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { PNG } from 'pngjs';
 import { test, type TestContext } from 'node:test';
 import { infinitaryExtension } from '../src/infinitary/bridge.ts';
-import { BrowserRenderer } from '../src/core/render/renderer.ts';
+import { BrowserRenderer, DRAW_LIMIT } from '../src/core/render/renderer.ts';
 import { attachments } from '../src/infinitary/files.ts';
 import { Home } from '../src/core/config.ts';
 import { closeCard } from '../src/core/cards.ts';
@@ -113,6 +113,8 @@ async function use(t: TestContext, app: ReturnType<typeof replay>, draw: boolean
   if (chromeHome) app.after(() => rmSync(chromeHome, { recursive: true, force: true }));
   const it = await world({ extensions: [app.extension], ...(chromeHome ? { renderer: new BrowserRenderer(new Home(chromeHome)) } : draw === 'text' ? { renderer: { async draw() { throw new Error('No browser available.'); }, async close() {} } } : {}) });
   app.after(() => it.close());
+  // A real drawing may take the whole of the product's limit before anything is sent.
+  if (draw === true) it.fake.patience = DRAW_LIMIT + 15_000;
   await it.restart();
   return it;
 }

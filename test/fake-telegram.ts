@@ -134,7 +134,10 @@ export class FakeTelegram {
     return [...this.chat.values()].map((m) => m.params.text ?? m.params.caption ?? '').filter(Boolean);
   }
 
-  async until(check: () => unknown, what = 'the expected call', milliseconds = 15_000): Promise<void> {
+  /** How long `until` waits; a test whose service draws with a real browser raises it. */
+  patience = 15_000;
+
+  async until(check: () => unknown, what = 'the expected call', milliseconds = this.patience): Promise<void> {
     const end = Date.now() + milliseconds;
     while (!check()) {
       if (Date.now() > end) throw new Error(`timed out waiting for ${what}; calls: ${this.calls.map((c) => c.method).join(', ')}`);
