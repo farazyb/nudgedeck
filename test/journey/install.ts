@@ -195,7 +195,7 @@ async function update(tarball: string): Promise<void> {
   const name = basename(tarball);
   const next = name.match(/^nudgedeck-(\d+\.\d+\.\d+)\.tgz$/)![1];
   const releases = createServer((asked, response) => {
-    if (asked.url === '/latest') return void response.writeHead(302, { location: `/tag/v${next}` }).end();
+    if (asked.url === '/latest') return void response.writeHead(302, { location: `/releases/tag/v${next}` }).end();
     if (asked.url === `/download/v${next}/SHA256SUMS`) return void response.end(`${createHash('sha256').update(readFileSync(tarball)).digest('hex')}  ${name}\n`);
     if (asked.url === `/download/v${next}/${name}`) return void response.end(readFileSync(tarball));
     response.writeHead(404).end();
