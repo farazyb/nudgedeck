@@ -1,0 +1,60 @@
+name: install
+
+# The whole journey on computers that start with nothing of NudgeDeck's. It downloads tools and
+# restarts services, so it runs when what it covers changes, and before a release.
+on:
+  pull_request:
+    paths:
+      - src/**
+      - plugins/**
+      - package.json
+      - package-lock.json
+      - test/journey/**
+      - test/fake-telegram.ts
+      - .github/workflows/install.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.13.0'
+          cache: npm
+      - run: npm ci
+      - run: test/journey/pack.sh "$RUNNER_TEMP/packed"
+      - name: Install, restart, update and uninstall in a clean container
+        run: test/journey/linux.sh "$RUNNER_TEMP/packed/current" "$RUNNER_TEMP/packed/next"
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      NUDGEDECK_JOURNEY: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.13.0'
+          cache: npm
+      - run: npm ci
+      - run: test/journey/pack.sh "$RUNNER_TEMP/packed"
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+      - run: npm install -g "$RUNNER_TEMP"/packed/current/nudgedeck-*.tgz
+      - name: Set up and use it
+        run: node --experimental-strip-types test/journey/install.ts fresh
+      # A runner cannot be restarted. Unloading and loading the agent is what logging out and in does.
+      - name: Log out and in
+        run: |
+          launchctl bootout "gui/$(id -u)/dev.nudgedeck"
+          sleep 2
+          launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/dev.nudgedeck.plist"
+      - run: node --experimental-strip-types test/journey/install.ts restarted
+      - run: node --experimental-strip-types test/journey/install.ts update "$RUNNER_TEMP"/packed/next/nudgedeck-*.tgz
+      - run: node --experimental-strip-types test/journey/install.ts remove

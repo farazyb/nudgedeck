@@ -44,9 +44,10 @@ export class FakeTelegram {
     this.server = createServer((request, response) => void this.handle(request, response));
   }
 
-  static async start(): Promise<FakeTelegram> {
+  /** A fixed port lets a service that outlives one stand-in find the next. */
+  static async start(port = 0): Promise<FakeTelegram> {
     const fake = new FakeTelegram();
-    await new Promise<void>((resolve) => fake.server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => fake.server.listen(port, '127.0.0.1', resolve));
     fake.url = `http://127.0.0.1:${(fake.server.address() as { port: number }).port}`;
     return fake;
   }

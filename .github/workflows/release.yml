@@ -1,0 +1,42 @@
+name: release
+
+# A tag "v<version>" makes the GitHub release. Publishing to npm stays a person's step:
+# see docs/releasing.md.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+  install:
+    uses: ./.github/workflows/install.yml
+  release:
+    needs: [check, install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Pack and write checksums
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$GITHUB_REF_NAME" = "v$version"
+          mkdir out
+          npm pack --pack-destination out
+          (cd out && sha256sum *.tgz > SHA256SUMS)
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/*.tgz out/SHA256SUMS --verify-tag \
+            --title "NudgeDeck ${GITHUB_REF_NAME#v}" --notes-file "docs/release-notes/${GITHUB_REF_NAME#v}.md"

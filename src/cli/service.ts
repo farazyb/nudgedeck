@@ -14,10 +14,7 @@ import { nativeHooks } from '../hooks/service.ts';
 import { configuredBridge } from '../infinitary/setup.ts';
 import { mcpExtension } from '../mcp/http.ts';
 
-const PACKAGE = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string; private?: boolean };
-export const VERSION = PACKAGE.version;
-/** False until the name on npm is this project's, so nothing installs someone else's package under it. */
-export const PUBLISHED = PACKAGE.private !== true;
+export const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 export interface ServiceOptions {
   renderer?: Renderer;
