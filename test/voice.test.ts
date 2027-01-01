@@ -115,6 +115,8 @@ test('command-shaped transcription goes to the plain-message listener, not Teleg
   // The typed command proves this listener really registered a command with the same spelling.
   it.fake.send(OWNER, { text: '/away' });
   await it.fake.until(() => it.fake.texts().includes('Away mode is on.'));
+  // A command run by the recording would have answered ahead of the typed one.
+  assert.equal(it.fake.texts().filter((text) => text === 'Away mode is on.').length, 1);
 });
 
 // Intent: the approved voice plan. A failed result is reported and the recording is kept.
