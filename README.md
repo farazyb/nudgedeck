@@ -21,7 +21,7 @@ You need:
 - Linux or macOS ([Windows is not supported](#windows))
 - [Node.js](https://nodejs.org/en/download) 22.13 or newer, with npm. Check with `node --version`; the version in many Linux distributions is older.
 - Telegram on your phone
-- Chrome, Chromium, Edge or Brave, to draw questions as pictures. Without one, setup offers to download a small Chromium; without any, questions arrive as plain text with the same buttons.
+- Chrome, Chromium, Edge or Brave, to draw questions as pictures. Without one, setup offers to download a small Chromium; without any, questions arrive as plain text with the same buttons. The downloaded one cannot start on some Linux systems that block its sandbox: then install Chrome, Chromium, Edge or Brave on the system and run `nudgedeck setup` again.
 
 ```sh
 npm install -g nudgedeck
@@ -37,11 +37,12 @@ If npm says permission denied (`EACCES`), do not use `sudo`. [Install Node.js wi
 1. **Your bot's token.** In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot`, and give the bot a name and a username ending in `bot`. Paste the token BotFather gives you. It is not shown as you type. Use a bot made for NudgeDeck only: Telegram lets one program listen to a bot.
 2. **A one-time code.** Setup shows a code and a link. Open the link on your phone and tap **Start**, or send the code to your bot. The code works once, for ten minutes. From then on the bot obeys your account alone: anyone else gets no answer.
 3. **Light or dark** cards. Press Enter to keep light.
-4. **A local Telegram server**, for [files over Telegram's limits](#large-files). Press Enter to skip it.
-5. **Connections to your tools.** If it finds Claude Code, answer `y` to install the NudgeDeck plugin. If it finds Codex, it offers an approval hook.
-6. **Start at login.** Answer `y` and NudgeDeck runs now and every time you log in. Answer `n` and run `nudgedeck start` when you want it.
+4. **A browser download**, only if no installed browser can draw cards. Press Enter to accept it.
+5. **Telegram's local Bot API server**, for [files over Telegram's limits](#large-files). Press Enter to skip it.
+6. **Connections to your tools.** If it finds Claude Code, answer `y` to install the NudgeDeck plugin. If it finds Codex, answer `y` to install the approval hook when you use Codex. The commands setup then prints are for other tools; with the plugin installed, Claude Code needs none of them.
+7. **Start at login.** Answer `y` and NudgeDeck runs now and every time you log in. Answer `n` and run `nudgedeck start` when you want it.
 
-`nudgedeck status` shows what is set up and whether the service is running.
+`nudgedeck status` shows the bot, its owner, how cards are drawn and whether the service is running.
 
 ### Try it
 
@@ -49,7 +50,9 @@ With the plugin installed, start a new Claude Code session in a folder and say:
 
 > Use NudgeDeck to send me a short hello, and send me one file from this folder.
 
-Claude Code asks your permission to use the tool, on the computer and in Telegram. The message and the file arrive in your bot chat.
+The message and the file arrive in your bot chat.
+
+Claude Code decides whether to ask you first. In auto mode, its usual starting mode, it approves or blocks most actions itself, so no question reaches your phone. In manual mode (Shift+Tab switches modes) it asks on the computer and in Telegram, once to send the message and once to send the file; tap **Allow once** in either place. If auto mode blocks the send, switch to manual mode and ask again.
 
 ### Starting at login
 
@@ -102,7 +105,7 @@ No MCP connection lets you start a turn in a tool or type into its session: a to
 
 ### Claude Code
 
-Its normal prompt stays usable. If you answer on the computer, NudgeDeck closes the Telegram card when it learns the prompt ended; for a long-running command approved on the computer, that can be as late as the command's end. **Always allow** appears only for allow rules Claude Code suggests saving, and asks a second tap. NudgeDeck does not change permission modes.
+Its permission requests reach Telegram only when Claude Code asks you; in auto mode it rarely does. Its normal prompt stays usable. If you answer on the computer, NudgeDeck closes the Telegram card when it learns the prompt ended; for a long-running command approved on the computer, that can be as late as the command's end. **Always allow** appears only for allow rules Claude Code suggests saving, and asks a second tap. NudgeDeck does not change permission modes.
 
 ### Codex
 
@@ -139,7 +142,7 @@ Moving a bot both ways was checked against real Telegram. A file larger than the
 nudgedeck update
 ```
 
-It installs the newest version from npm, updates the Claude Code plugin and restarts the service.
+It installs the newest version from npm, updates the Claude Code plugin and restarts the service. If you already have the newest version, it says so and changes nothing.
 
 ## Uninstall
 
@@ -147,7 +150,7 @@ It installs the newest version from npm, updates the Claude Code plugin and rest
 nudgedeck uninstall
 ```
 
-After you confirm, it removes the start-at-login entry, the Claude Code plugin and Codex hook, any `nudgedeck` MCP server added to those two, the token, settings, saved state, **the files you sent from your phone** (copy out what you want to keep first) and the command itself. It cannot remove entries you added to other tools, or delete your bot: do that in @BotFather.
+After you confirm, it removes the start-at-login entry, the Claude Code plugin and Codex hook, any `nudgedeck` MCP server added to those two, the token, settings, saved state, **the files you sent from your phone** (copy out what you want to keep first) and the command itself. It cannot remove entries you added to other tools, or delete your bot: do that in @BotFather. Claude Code keeps its own logs and conversation history.
 
 ## Commands
 
@@ -213,7 +216,7 @@ npm checks the integrity of what it downloads from its registry by itself.
 Version 0.1.0 has automated tests on Linux and macOS, and a smaller set of checks on a real phone. These have **not** been tried for real:
 
 - Codex with a signed-in account and real Telegram.
-- With a signed-in Claude Code: its questions, refusing a request, **Always allow** and the installed plugin.
+- With a signed-in Claude Code: its questions, refusing a request, **Always allow**, the installed plugin and auto mode.
 - A file over 50 MB through real Telegram.
 - A dangerous choice, a written answer and moving the owner on a phone.
 - The Infinitary bridge's answers, thread replies and file transfers against a real Infinitary.
