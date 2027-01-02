@@ -60,6 +60,11 @@ export class Home {
     return readConfig(this.dir);
   }
 
+  /** Setup always saves settings, right after the look question. */
+  configured(): boolean {
+    return readIfPresent(join(this.dir, 'config.json')) !== undefined;
+  }
+
   saveConfig(changes: Partial<Config>): Config {
     const next = { ...this.config(), ...changes };
     writePrivate(join(this.dir, 'config.json'), `${JSON.stringify(next, null, 2)}\n`);

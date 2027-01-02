@@ -1,8 +1,18 @@
 import { createInterface, type Interface } from 'node:readline';
 import { Writable } from 'node:stream';
 
+/** The person ended the questions: Ctrl+C, Ctrl+D, or a signal to this command. */
+export class Stopped extends Error {
+  constructor() {
+    super('No more input.');
+  }
+}
+
 /** Questions in the terminal. A secret is typed without being shown. */
 export class Prompt {
+  /** Ctrl+C was pressed or a signal came, perhaps while nothing was being asked. */
+  stopped = false;
+  onStop?: () => void;
   private muted = false;
   private readonly lines: AsyncIterator<string>;
   private readonly rl: Interface;
@@ -18,6 +28,7 @@ export class Prompt {
     });
     // No history: the up arrow would bring back a token typed unseen, and show it.
     this.rl = createInterface({ input, output: screen, terminal: input.isTTY === true, historySize: 0 });
+    this.rl.on('SIGINT', () => this.stop());
     this.lines = this.rl[Symbol.asyncIterator]();
   }
 
@@ -27,8 +38,12 @@ export class Prompt {
 
   async ask(question: string): Promise<string> {
     this.out.write(`${question} `);
-    const next = await this.lines.next();
-    if (next.done) throw new Error('No more input.');
+    return this.line();
+  }
+
+  private async line(): Promise<string> {
+    const next = this.stopped ? undefined : await this.lines.next();
+    if (!next || next.done || this.stopped) throw new Stopped();
     return next.value.trim();
   }
 
@@ -36,9 +51,7 @@ export class Prompt {
     this.out.write(`${question} `);
     this.muted = true;
     try {
-      const next = await this.lines.next();
-      if (next.done) throw new Error('No more input.');
-      return next.value.trim();
+      return await this.line();
     } finally {
       this.muted = false;
       this.out.write('\n');
@@ -52,6 +65,13 @@ export class Prompt {
       if (['y', 'yes'].includes(answer)) return true;
       if (['n', 'no'].includes(answer)) return false;
     }
+  }
+
+  /** Ends the question now asked, and every later one. */
+  stop(): void {
+    this.stopped = true;
+    this.rl.close();
+    this.onStop?.();
   }
 
   close(): void {

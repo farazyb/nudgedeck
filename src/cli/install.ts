@@ -53,6 +53,33 @@ export async function comesUp(home: Home, milliseconds = 15_000): Promise<boolea
   return false;
 }
 
+/** What runs: nothing, a service started after `since`, or an older one, which may not have read what changed before then. */
+export async function runs(home: Home, since: number): Promise<'nothing' | 'new' | 'older'> {
+  const status = await serviceStatus(home);
+  if (!status) return 'nothing';
+  // Version 0.1.0 does not say when it started.
+  return (status.started ?? 0) >= since ? 'new' : 'older';
+}
+
+/**
+ * Waits for the service started after `since`. An older one started by hand keeps the bot, and its
+ * old settings, until the person stops it; `older` tells them.
+ */
+export async function takesOver(home: Home, since: number, older: () => void, stopped: () => boolean): ReturnType<typeof runs> {
+  const limit = Date.now() + 10 * 60_000;
+  let told = false;
+  for (let end = Date.now() + 15_000; Date.now() < end && !stopped(); await sleep(250)) {
+    const now = await runs(home, since);
+    if (now === 'new') return now;
+    if (now === 'nothing') continue;
+    if (!told) older();
+    told = true;
+    // Once it stops, the system may take ten seconds to try the new one again.
+    end = Math.min(limit, Date.now() + 30_000);
+  }
+  return runs(home, since);
+}
+
 export const WHY_NOT_STARTED = process.platform === 'darwin'
   ? 'Look at service.log in NudgeDeck’s folder, or run "nudgedeck start" to see why.'
   : 'Run "journalctl --user -u nudgedeck" to see why.';
