@@ -12,7 +12,7 @@ import { BrowserRenderer } from '../core/render/renderer.ts';
 import { Store } from '../core/store.ts';
 import { Telegram, TelegramError } from '../core/telegram.ts';
 import { botApi } from './local-api.ts';
-import type { Prompt } from './prompt.ts';
+import { Stopped, type Prompt } from './prompt.ts';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -107,6 +107,7 @@ export async function pair(prompt: Prompt, home: Home, bot: Bot): Promise<boolea
       let state = pairingState(store, Date.now()).state;
       while (state === 'waiting') {
         await sleep(500);
+        if (prompt.stopped) throw new Stopped();
         state = pairingState(store, Date.now()).state;
       }
       if (state === 'paired') break;

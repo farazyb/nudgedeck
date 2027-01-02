@@ -1,4 +1,5 @@
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import type { Home } from './config.ts';
 import type { Store } from './store.ts';
 import type { Message } from './telegram.ts';
 
@@ -26,6 +27,16 @@ interface Pairing {
 export function owner(store: Store): Owner | undefined {
   const text = store.meta('owner');
   return text ? (JSON.parse(text) as Owner) : undefined;
+}
+
+/** Kept from the moment setup takes a bot until its last question is answered. */
+export function markSetup(store: Store, unfinished: boolean): void {
+  store.setMeta('setup', unfinished ? 'unfinished' : undefined);
+}
+
+/** Version 0.1.0 kept no mark, but one it left at the look question has a token and no settings. */
+export function setupUnfinished(home: Home, store: Store): boolean {
+  return !home.token() || !owner(store) || !home.configured() || store.meta('setup') === 'unfinished';
 }
 
 /** Grows each time the chat the service writes to changes, so work begun for the old one can tell. */

@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { disconnect } from '../core/account.ts';
 import { Home } from '../core/config.ts';
-import { owner } from '../core/owner.ts';
+import { markSetup, owner, setupUnfinished } from '../core/owner.ts';
 import { defaultHome } from '../core/paths.ts';
 import { errorText } from '../core/redact.ts';
 import { Store } from '../core/store.ts';
@@ -11,8 +11,8 @@ import { findTool, installClaude, installCodex } from '../hooks/setup.ts';
 import { offerInfinitary } from '../infinitary/setup.ts';
 import { runStdio } from '../mcp/stdio.ts';
 import { autostarts, removeAutostart } from './autostart.ts';
-import { afterUpdate, comesUp, launchAtLogin, uninstall, update, WHY_NOT_STARTED } from './install.ts';
-import { Prompt } from './prompt.ts';
+import { afterUpdate, launchAtLogin, runs, takesOver, uninstall, update, WHY_NOT_STARTED } from './install.ts';
+import { Prompt, Stopped } from './prompt.ts';
 import { serviceStatus, startService, VERSION } from './service.ts';
 import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
 
@@ -34,7 +34,10 @@ const HELP = `NudgeDeck ${VERSION}: your AI tools' questions on your phone, thro
   nudgedeck uninstall      remove NudgeDeck and everything it saved
   nudgedeck --version`;
 
-async function setup(prompt: Prompt, home: Home): Promise<void> {
+const UNFINISHED = 'NudgeDeck is not fully set up. Run "nudgedeck setup" to finish it.';
+
+/** Setup's questions, in order. Returns whether to start at login, or nothing when the owner was not proved. */
+async function questions(prompt: Prompt, home: Home): Promise<boolean | undefined> {
   prompt.say(`NudgeDeck ${VERSION}\n`);
   const bot = await currentBot(home);
   const store = new Store(home.database);
@@ -48,7 +51,9 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
     prompt.say(BOTFATHER);
     prompt.say();
     const next = await askToken(prompt, home);
-    if (!(await connectBot(prompt, home, next.token, next.bot))) return prompt.say('Setup stopped. Run "nudgedeck setup" to finish it.');
+    // Before the token is saved, so that from here on whoever asks knows. A new token for the same bot undoes nothing.
+    if (!known || next.bot.id !== bot?.id) marking(home, true);
+    if (!(await connectBot(prompt, home, next.token, next.bot))) return undefined;
   }
   prompt.say();
   const theme = (await prompt.ask(`Draw cards light or dark? [${home.config().theme}]`)).toLowerCase();
@@ -72,19 +77,69 @@ async function setup(prompt: Prompt, home: Home): Promise<void> {
   prompt.say(connectHelp(home));
   prompt.say();
   await offerInfinitary(prompt, home);
-  if (await prompt.yes('Start NudgeDeck automatically when you log in?', true)) {
+  const atLogin = await prompt.yes('Start NudgeDeck automatically when you log in?', true);
+  marking(home, false);
+  return atLogin;
+}
+
+function marking(home: Home, unfinished: boolean): void {
+  const store = new Store(home.database);
+  try { markSetup(store, unfinished); } finally { store.close(); }
+}
+
+/** Ends this command with what setup left undone, however it ended. */
+function endedEarly(prompt: Prompt, home: Home, error?: unknown): never {
+  const store = new Store(home.database);
+  const unfinished = setupUnfinished(home, store);
+  store.close();
+  // The question it stopped at is still on the line.
+  prompt.say();
+  if (error && !(error instanceof Stopped)) process.stderr.write(`${errorText(error)}\n`);
+  // Going through a finished setup again and stopping does not take it apart.
+  prompt.say(unfinished ? UNFINISHED : 'Setup stopped before its last question. Run "nudgedeck setup" to go through it again.');
+  // Not only an exit code: a browser download may still be going on.
+  process.exit(1);
+}
+
+const OLDER = 'An older NudgeDeck still runs without the new settings. Stop it: press Ctrl+C where "nudgedeck start" runs.';
+
+async function setup(prompt: Prompt, home: Home): Promise<void> {
+  const stop = (): void => (prompt.stopped ? process.exit(1) : prompt.stop());
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  let atLogin: boolean | undefined;
+  try {
+    atLogin = await Promise.race([
+      questions(prompt, home),
+      // A moment to stop listening to the bot; a long download is not waited for.
+      new Promise<never>((_, reject) => (prompt.onStop = () => setTimeout(() => reject(new Stopped()), 3000))),
+    ]);
+  } catch (error) {
+    endedEarly(prompt, home, error);
+  }
+  if (atLogin === undefined) endedEarly(prompt, home);
+  prompt.onStop = undefined;
+
+  const since = Date.now();
+  if (atLogin) {
     try {
       launchAtLogin(home);
-      prompt.say((await comesUp(home)) ? 'NudgeDeck is running and starts at login.' : `NudgeDeck is set to start at login, but is not running. ${WHY_NOT_STARTED}`);
-      return;
+      const now = await takesOver(home, since, () => prompt.say(`${OLDER}\nWaiting for it to stop…`), () => prompt.stopped);
+      if (now === 'new') return prompt.say('NudgeDeck is running and starts at login.');
+      process.exitCode = 1;
+      return prompt.say(now === 'older'
+        ? 'The older NudgeDeck still runs, so the new settings are not in use. Once you stop it, the new one starts by itself.'
+        : `NudgeDeck is set to start at login, but is not running. ${WHY_NOT_STARTED}`);
     } catch (error) {
       prompt.say(`That did not work: ${errorText(error).split('\n')[0]}`);
     }
   } else if (autostarts(home.dir)) {
     removeAutostart();
     prompt.say('NudgeDeck no longer starts at login.');
+    // macOS answers before the service has stopped.
+    for (let i = 0; i < 20 && (await serviceStatus(home)); i++) await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  prompt.say(`Run "nudgedeck start" when you want questions on your phone.`);
+  prompt.say((await runs(home, since)) === 'older' ? `${OLDER} Then run "nudgedeck start" again.` : 'Run "nudgedeck start" when you want questions on your phone.');
 }
 
 async function main(args: string[]): Promise<void> {
@@ -111,7 +166,8 @@ async function main(args: string[]): Promise<void> {
   }
   if (command === 'start') {
     const service = await startService(home);
-    process.stderr.write(`NudgeDeck ${VERSION} is running on 127.0.0.1:${service.port}.${service.core.ready ? '' : ' Run "nudgedeck setup" to connect your bot.'}\n`);
+    process.stderr.write(`NudgeDeck ${VERSION} is running on 127.0.0.1:${service.port}.\n`);
+    if (setupUnfinished(home, service.core.ctx.store)) process.stderr.write(`${UNFINISHED}\n`);
     const stop = (): void => void service.close().then(() => process.exit(0));
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);

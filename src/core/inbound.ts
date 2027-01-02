@@ -7,7 +7,7 @@ import type { OwnerEvent } from './extension.ts';
 import { cut } from './layout.ts';
 import { actionsOf, type FileRef, type Origin } from './model.ts';
 import { attachment, fileName, megabytes, targetPath, words, type Attachment } from './incoming.ts';
-import { generation, nextChoice, owner, pairingState, tryPairing, type Owner } from './owner.ts';
+import { generation, nextChoice, owner, pairingState, setupUnfinished, tryPairing, type Owner } from './owner.ts';
 import { enqueue, retryable, type Handlers, type Work } from './queue.ts';
 import { errorText } from './redact.ts';
 import { say } from './say.ts';
@@ -30,9 +30,12 @@ export function emit(ctx: Context, source: string, payload: OwnerEvent): void {
   queueMicrotask(() => ctx.signal.emit('event'));
 }
 
-export const HELP =
-  'NudgeDeck brings questions from your AI tools here.\n' +
+const HOW =
   'Tap the buttons under a question, then check your answers and send them. Reply to a question to add words or files to it.';
+
+export const HELP = `NudgeDeck brings questions from your AI tools here.\n${HOW}`;
+
+const NOT_YET = `Setup is not finished yet, so questions do not arrive here yet. Go on with it on your computer.\n\nOnce they arrive: ${HOW[0].toLowerCase()}${HOW.slice(1)}`;
 
 type Target =
   | { kind: 'reply'; replyId: number; card: number; version: number; text: string; to: number }
@@ -117,7 +120,7 @@ export function handleUpdate(ctx: Context, listeners: Listeners, update: Update,
 function welcome(ctx: Context, who: Owner, previous: Owner | undefined): void {
   const moved = previous?.chatId !== who.chatId;
   // Ahead of what tools queued before the move, so a follow-up finds its question to reply to.
-  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${HELP}`, { ahead: true, pairing: true });
+  say(ctx, `You are now the owner of this bot, ${who.name}. It answers only you.\n\n${setupUnfinished(ctx.home, ctx.store) ? NOT_YET : HELP}`, { ahead: true, pairing: true });
   if (previous && moved) enqueue(ctx, 'commands', { remove: previous.chatId, pairing: true });
   enqueue(ctx, 'commands', { pairing: true });
   if (!moved) return;

@@ -42,7 +42,9 @@ If npm says permission denied (`EACCES`), do not use `sudo`. [Install Node.js wi
 4. **A browser download**, only if no installed browser can draw cards. Press Enter to accept it.
 5. **Telegram's local Bot API server**, for [files over Telegram's limits](#large-files). Press Enter to skip it.
 6. **Connections to your tools.** If it finds Claude Code, answer `y` to install the NudgeDeck plugin. If it finds Codex, answer `y` to install the approval hook when you use Codex. The commands setup then prints are for other tools; with the plugin installed, Claude Code needs none of them.
-7. **Start at login.** Answer `y` and NudgeDeck runs now and every time you log in. Answer `n` and run `nudgedeck start` when you want it.
+7. **Start at login.** Answer `y` and NudgeDeck runs now and every time you log in. Answer `n` and run `nudgedeck start` when you want it. If you started NudgeDeck by hand earlier, setup asks you to stop that one first, because it still has the old settings.
+
+If setup ends before the last question, it says that NudgeDeck is not fully set up. Run `nudgedeck setup` again: it offers to keep your bot and asks the rest.
 
 `nudgedeck status` shows the bot, its owner, how cards are drawn and whether the service is running.
 

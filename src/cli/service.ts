@@ -37,6 +37,8 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
   const log = options.log ?? stderrLog;
   // Before anything touches Telegram or the queue, so two copies never work at once.
   const release = home.lock();
+  // Settings are read from here on.
+  const started = Date.now();
   let core: Core | undefined;
   let api: BotApi | undefined;
   let http: Awaited<ReturnType<typeof serve>> | undefined;
@@ -61,7 +63,7 @@ export async function startService(home: Home, options: ServiceOptions = {}): Pr
       toolOf: (key) => home.toolOf(key),
       routes: running.routes,
       uploadMs: options.uploadMs,
-      status: () => ({ version: VERSION, pid: process.pid, ready: running.ready, owner: owner(running.ctx.store)?.name }),
+      status: () => ({ version: VERSION, pid: process.pid, started, ready: running.ready, owner: owner(running.ctx.store)?.name }),
       log,
     }).catch((error) => {
       throw (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
@@ -113,6 +115,8 @@ export async function startIfAlone(home: Home, options: ServiceOptions = {}): Pr
 export interface Status {
   version: string;
   pid: number;
+  /** When it began to read its settings; version 0.1.0 does not say. */
+  started?: number;
   ready: boolean;
   owner?: string;
 }
