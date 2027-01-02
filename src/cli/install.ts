@@ -45,14 +45,6 @@ export function launchAtLogin(home: Home): void {
   installAutostart({ node: process.execPath, main: BIN, home: process.env.NUDGEDECK_HOME, log: join(home.dir, 'service.log') });
 }
 
-/** Whether the service answers within a few seconds of being started. */
-export async function comesUp(home: Home, milliseconds = 15_000): Promise<boolean> {
-  for (const end = Date.now() + milliseconds; Date.now() < end; await sleep(250)) {
-    if (await serviceStatus(home)) return true;
-  }
-  return false;
-}
-
 /** What runs: nothing, a service started after `since`, or an older one, which may not have read what changed before then. */
 export async function runs(home: Home, since: number): Promise<'nothing' | 'new' | 'older'> {
   const status = await serviceStatus(home);
@@ -63,7 +55,7 @@ export async function runs(home: Home, since: number): Promise<'nothing' | 'new'
 
 /**
  * Waits for the service started after `since`. An older one started by hand keeps the bot, and its
- * old settings, until the person stops it; `older` tells them.
+ * old settings and version, until the person stops it; `older` tells them.
  */
 export async function takesOver(home: Home, since: number, older: () => void, stopped: () => boolean): ReturnType<typeof runs> {
   const limit = Date.now() + 10 * 60_000;
@@ -79,6 +71,8 @@ export async function takesOver(home: Home, since: number, older: () => void, st
   }
   return runs(home, since);
 }
+
+export const STOP_OLDER = 'Stop it: press Ctrl+C where "nudgedeck start" runs.';
 
 export const WHY_NOT_STARTED = process.platform === 'darwin'
   ? 'Look at service.log in NudgeDeck’s folder, or run "nudgedeck start" to see why.'
@@ -139,10 +133,14 @@ export async function afterUpdate(home: Home, version: string, say: (text: strin
     }
   }
   if (autostarts(home.dir)) {
+    const since = Date.now();
     launchAtLogin(home);
-    say((await comesUp(home)) ? `NudgeDeck ${version} is running.` : `NudgeDeck ${version} did not start. ${WHY_NOT_STARTED}`);
+    const older = `NudgeDeck ${version} is installed, but an older copy still runs. ${STOP_OLDER} The new one then starts by itself.`;
+    const now = await takesOver(home, since, () => say(`${older}\nWaiting for it to stop…`), () => false);
+    if (now === 'new') say(`NudgeDeck ${version} is running.`);
+    else say(now === 'older' ? older : `NudgeDeck ${version} did not start. ${WHY_NOT_STARTED}`);
   } else if (await serviceStatus(home)) {
-    say(`NudgeDeck ${version} is installed. Stop the running one and run "nudgedeck start" again.`);
+    say(`NudgeDeck ${version} is installed, but an older copy still runs. ${STOP_OLDER} Then run "nudgedeck start" again.`);
   } else {
     say(`NudgeDeck ${version} is installed.`);
   }

@@ -11,7 +11,7 @@ import { findTool, installClaude, installCodex } from '../hooks/setup.ts';
 import { offerInfinitary } from '../infinitary/setup.ts';
 import { runStdio } from '../mcp/stdio.ts';
 import { autostarts, removeAutostart } from './autostart.ts';
-import { afterUpdate, launchAtLogin, runs, takesOver, uninstall, update, WHY_NOT_STARTED } from './install.ts';
+import { afterUpdate, launchAtLogin, runs, STOP_OLDER, takesOver, uninstall, update, WHY_NOT_STARTED } from './install.ts';
 import { Prompt, Stopped } from './prompt.ts';
 import { serviceStatus, startService, VERSION } from './service.ts';
 import { askToken, BOTFATHER, chooseBrowser, chooseLocalApi, connectBot, connectByAddress, connectHelp, currentBot, pair, PRIVACY } from './setup.ts';
@@ -101,7 +101,7 @@ function endedEarly(prompt: Prompt, home: Home, error?: unknown): never {
   process.exit(1);
 }
 
-const OLDER = 'An older NudgeDeck still runs without the new settings. Stop it: press Ctrl+C where "nudgedeck start" runs.';
+const OLDER = `An older NudgeDeck still runs without the new settings. ${STOP_OLDER}`;
 
 async function setup(prompt: Prompt, home: Home): Promise<void> {
   const stop = (): void => (prompt.stopped ? process.exit(1) : prompt.stop());

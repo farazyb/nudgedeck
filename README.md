@@ -146,7 +146,7 @@ Moving a bot both ways was checked against real Telegram. A file larger than the
 nudgedeck update
 ```
 
-It downloads the newest release from this project's GitHub, checks it against that release's checksums, installs it, updates the Claude Code plugin and restarts the service. If you already have the newest version, it says so and changes nothing.
+It downloads the newest release from this project's GitHub, checks it against that release's checksums, installs it, updates the Claude Code plugin and restarts the service. If a copy you started by hand still runs, it asks you to stop that one. If you already have the newest version, it says so and changes nothing.
 
 ## Uninstall
 

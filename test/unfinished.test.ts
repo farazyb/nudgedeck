@@ -1,6 +1,7 @@
 /*
  * Intent, from a person who waited for a question that could not come: setup that ends early says so, on
  * the computer and in the bot, and setup calls itself done only once what runs has the new settings.
+ * From the review of that fix: update, too, says the new version runs only once it does.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -36,8 +37,8 @@ async function account(t: TestContext) {
     await fake.stop();
     rmSync(root, { recursive: true, force: true });
   });
-  const run = (verb: string) => {
-    const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', verb], {
+  const run = (...args: string[]) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', 'src/cli/main.ts', ...args], {
       env: { ...process.env, HOME: root, NUDGEDECK_HOME: home.dir, PATH: `${root}:${process.env.PATH}` },
     });
     let screen = '';
@@ -50,7 +51,7 @@ async function account(t: TestContext) {
       kill: (signal?: NodeJS.Signals) => child.kill(signal),
       exited: new Promise<number | null>((resolve) => child.on('close', resolve)),
       async shows(pattern: RegExp): Promise<RegExpMatchArray> {
-        await fake.until(() => pattern.test(screen), `${verb} to show ${pattern.source}`);
+        await fake.until(() => pattern.test(screen), `${args.join(' ')} to show ${pattern.source}`);
         return screen.match(pattern)!;
       },
     };
@@ -186,4 +187,36 @@ test('setup that is not to start at login says an older copy has to be started a
   await answerSetup(fake, setup.screen, setup.type, []);
   assert.equal(await setup.exited, 0);
   assert.match(setup.screen(), /An older NudgeDeck still runs without the new settings\.[^\n]*Then run "nudgedeck start" again\./);
+});
+
+test('update that finds an older copy started by hand says how to stop it, and succeeds only once a newer one has taken over', async (t) => {
+  const { run, paired } = await account(t);
+  const setup = await paired();
+  setup.end();
+  await setup.exited;
+  assert.equal(await run('autostart', 'on').exited, 0);
+  const older = run('start');
+  await older.shows(/is running on/);
+
+  const update = run('after-update');
+  await update.shows(/an older copy still runs\. Stop it: press Ctrl\+C where "nudgedeck start" runs\.[\s\S]*Waiting for it to stop…/);
+  older.kill('SIGINT');
+  await older.exited;
+  assert.doesNotMatch(update.screen(), /is running\./);
+  // What the system does on its next try.
+  run('start');
+  assert.equal(await update.exited, 0);
+  assert.match(update.screen(), /NudgeDeck [\d.]+ is running\.\n$/);
+});
+
+test('update without start at login says how to stop the older copy and to start the new one', async (t) => {
+  const { run, paired } = await account(t);
+  const setup = await paired();
+  setup.end();
+  await setup.exited;
+  const older = run('start');
+  await older.shows(/is running on/);
+  const update = run('after-update');
+  assert.equal(await update.exited, 0);
+  assert.match(update.screen(), /an older copy still runs\. Stop it: press Ctrl\+C where "nudgedeck start" runs\. Then run "nudgedeck start" again\./);
 });
