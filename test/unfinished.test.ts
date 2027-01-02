@@ -123,9 +123,9 @@ test('Ctrl+C while setup waits for the code ends it with the same words', async 
 test('Ctrl+C in a terminal counts even while nothing is asked', async () => {
   const input = Object.assign(new PassThrough(), { isTTY: true });
   const prompt = new Prompt(input, new PassThrough());
-  const stopped = new Promise<void>((resolve) => (prompt.onStop = resolve));
   input.write('\x03');
-  await stopped;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(prompt.stopped, true);
   await assert.rejects(prompt.ask('Theme:'), Stopped);
 });
 
